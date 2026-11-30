@@ -11,11 +11,11 @@ import { commandKey, estimate, excluded, record, startBackfill } from "./bash-ti
 
 type Tools = Map<string, { ms: number; n: number }>;
 
-/** `0.9s`, `12s`, `1m 23s`. */
+/** `0.9s`, `12s`, `1m 23s`, `4h 27m`. */
 export function fmt(ms: number): string {
 	if (ms < 9950) return `${(Math.round(ms / 100) / 10).toFixed(1)}s`;
-	// ponytail: no hours, 75m shows as "75m 0s"
 	const s = Math.round(ms / 1000);
+	if (s >= 3600) return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
 	return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
 }
 

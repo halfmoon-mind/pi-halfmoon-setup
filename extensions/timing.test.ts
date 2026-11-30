@@ -10,7 +10,7 @@ import timing, { fmt, live, summary } from "./timing.ts";
 process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "timing-agent-"));
 
 test("fmt keeps one decimal below 10s, then whole seconds and minutes", () => {
-	assert.deepEqual([850, 9400, 9960, 12000, 59600, 83000].map(fmt), ["0.9s", "9.4s", "10s", "12s", "1m 0s", "1m 23s"]);
+	assert.deepEqual([850, 9400, 9960, 12000, 59600, 83000, 3599000, 16020000].map(fmt), ["0.9s", "9.4s", "10s", "12s", "1m 0s", "1m 23s", "59m 59s", "4h 27m"]);
 });
 
 test("summary lists the top 3 tools by time, drops an empty tools part, and marks an abort; live names a running tool", () => {
