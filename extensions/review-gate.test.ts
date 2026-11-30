@@ -791,8 +791,8 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 		}
 		assert.ok(cwds.every((c) => c === repo), "plans in ctx.cwd run their checks there");
 
-		// A plan in an unrelated repo, not a worktree of ctx.cwd's: its checks and review run in ctx.cwd, whose .git the
-		// sandbox keeps unwritable, since snapshot runs git unsandboxed in the root.
+		// A plan in an unrelated repo, not a checkout of ctx.cwd's: no checks, no review, no git there (snapshot runs git
+		// unsandboxed in the root, and that repo's .git may be writable); the turn warns and goes unreviewed.
 		const other = mkdtempSync(join(tmpdir(), "review-gate-other-"));
 		execFileSync("git", ["init", "-q"], { cwd: other });
 		writeFileSync(join(other, "a.txt"), "1\n");
@@ -806,19 +806,20 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 		calls.length = 0;
 		cwds.length = 0;
 		const beforeOther = reviewCount();
+		const elsewhere = (at: string) => new RegExp(`the plan ${at}/docs/plans/w\\.md is in another repository than ${repo}, so its checks and the review did not run`);
+		let noticedOther = notices.length;
 		assert.equal(await settle(), undefined);
-		assert.deepEqual(calls, ["w-1"]);
-		assert.deepEqual(cwds, [repo]);
-		assert.equal(reviewCount(), beforeOther + 1);
+		assert.deepEqual(calls, []);
+		assert.equal(reviewCount(), beforeOther);
+		assert.match(notices.slice(noticedOther).join("\n"), elsewhere(other));
 		const lastTask = () => readFileSync(log, "utf8").split("\n---\n").at(-2)!;
 		const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
-		assert.equal(lastTask().split("\n", 1)[0], realpathSync(repo));
-		assert.match(lastTask(), new RegExp(`git diff ${head}`));
 
-		// Back on the in-repo plan, the review stays in ctx.cwd.
+		// Back on the in-repo plan, with a change in ctx.cwd, the review stays there.
 		activeFile = "docs/plans/r.md";
+		change();
 		assert.equal(await settle(), undefined);
-		assert.equal(reviewCount(), beforeOther + 2);
+		assert.equal(reviewCount(), beforeOther + 1);
 		assert.equal(lastTask().split("\n", 1)[0], realpathSync(repo));
 		assert.match(lastTask(), new RegExp(`git diff ${head}`));
 
@@ -837,7 +838,7 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 		assert.equal(await settle(), undefined);
 		assert.deepEqual(calls, ["w-1"]);
 		assert.deepEqual(cwds, [wt]);
-		assert.equal(reviewCount(), beforeOther + 3);
+		assert.equal(reviewCount(), beforeOther + 2);
 		assert.equal(lastTask().split("\n", 1)[0], wt);
 		assert.match(lastTask(), new RegExp(`git diff ${head}`));
 		assert.match(lastTask(), /follows the plan in docs\/plans\/w\.md\./);
@@ -958,30 +959,30 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 		assert.match(lastTask(), new RegExp(`git diff ${forkAt}`));
 		assert.doesNotMatch(lastTask(), new RegExp(`git diff ${mainTip}`));
 
-		// The same with the unrelated repo's plan: the stopped checks rerun in ctx.cwd, reviewed there from the stopped run's base.
+		// The same with the unrelated repo's plan: no check runs for Esc to stop, so nothing is carried, and the next
+		// prompt on that plan again warns and goes unreviewed.
 		activeFile = "docs/plans/r.md";
 		handlers.before_agent_start({}, ctx); // r.md: all ticked
-		const otherBase = rev(repo);
 		activeFile = join(other, "docs/plans/w.md");
 		writeFileSync(join(other, "a.txt"), "other\n");
 		calls.length = 0;
 		const beforeOther2 = reviewCount();
 		escOn("w-1");
+		noticedOther = notices.length;
 		assert.equal(await settle(), undefined);
-		assert.deepEqual(calls, ["w-1"]);
+		assert.deepEqual(calls, []);
+		assert.match(notices.slice(noticedOther).join("\n"), elsewhere(other));
 		seam.exec = mock;
 		handlers.before_agent_start({}, ctx); // the next prompt, on the other repo's plan
 		calls.length = 0;
-		cwds.length = 0;
+		noticedOther = notices.length;
 		assert.equal(await settle(), undefined);
-		assert.deepEqual(calls, ["w-1"], "the stopped checks run again");
-		assert.deepEqual(cwds, [repo]);
-		assert.equal(reviewCount(), beforeOther2 + 1);
-		assert.equal(lastTask().split("\n", 1)[0], realpathSync(repo));
-		assert.match(lastTask(), new RegExp(`git diff ${otherBase}`));
+		assert.deepEqual(calls, []);
+		assert.equal(reviewCount(), beforeOther2);
+		assert.match(notices.slice(noticedOther).join("\n"), elsewhere(other));
 
 		// A repo `git init`ed under ctx.cwd, and a nested worktree whose .git file points at a gitdir outside ctx.cwd's .git
-		// (same common dir), are not linked worktrees of ctx.cwd's repo: their checks and review run in ctx.cwd.
+		// (same common dir), are not linked worktrees of ctx.cwd's repo: no checks, no review, and the warning.
 		const freshPlan = (at: string) => {
 			mkdirSync(join(at, "docs/plans"), { recursive: true });
 			writeFileSync(join(at, "docs/plans/w.md"), "- [x] 1. one - files: a.txt - check: `w-1`\n- [ ] 2. two - files: a.txt - check: `w-2`\n");
@@ -1009,11 +1010,11 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 			calls.length = 0;
 			cwds.length = 0;
 			const before = reviewCount();
+			noticedOther = notices.length;
 			assert.equal(await settle(), undefined);
-			assert.deepEqual(calls, ["w-1"]);
-			assert.deepEqual(cwds, [repo], at);
-			assert.equal(reviewCount(), before + 1);
-			assert.equal(lastTask().split("\n", 1)[0], realpathSync(repo));
+			assert.deepEqual(calls, [], at);
+			assert.equal(reviewCount(), before);
+			assert.match(notices.slice(noticedOther).join("\n"), elsewhere(at));
 		}
 
 		// A linked worktree on an orphan branch shares no commit with the prompt's start: its checks run there, and the
@@ -1061,6 +1062,28 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 		assert.deepEqual(calls, ["r-3", "r-crit"], "the stopped checks run again");
 		assert.equal(reviewCount(), beforeStopped + 1);
 		assert.match(lastTask(), new RegExp(`git diff ${stoppedBase}`));
+
+		// A session in a linked worktree whose plan is in the repo's primary checkout: checks and review run there.
+		ctx.cwd = wt;
+		const primary = realpathSync(repo);
+		const mPlan = (one: string) => writeFileSync(join(repo, "docs/plans/m.md"), `- [${one}] 1. one - files: a.txt - check: \`m-1\`\n- [ ] 2. two - files: a.txt - check: \`m-2\`\n`);
+		mPlan(" ");
+		activeFile = join(primary, "docs/plans/m.md");
+		outcomes["m-1"] = { out: "ok", code: 0 };
+		handlers.before_agent_start({}, ctx); // m.md: nothing ticked
+		const primaryHead = rev(repo);
+		mPlan("x");
+		change();
+		calls.length = 0;
+		cwds.length = 0;
+		const beforePrimary = reviewCount();
+		assert.equal(await settle(), undefined);
+		assert.deepEqual(calls, ["m-1"]);
+		assert.deepEqual(cwds, [primary]);
+		assert.equal(reviewCount(), beforePrimary + 1);
+		assert.equal(lastTask().split("\n", 1)[0], primary);
+		assert.match(lastTask(), new RegExp(`git diff ${primaryHead}`));
+		assert.match(lastTask(), /follows the plan in docs\/plans\/m\.md\./);
 	} finally {
 		rmSync(slow, { force: true });
 		seam.exec = saved.exec;

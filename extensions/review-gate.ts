@@ -97,17 +97,19 @@ async function copyRepo(cwd: string, signal: AbortSignal) {
 const git = (cwd: string, ...args: string[]) =>
 	execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
 
-// The repository a plan belongs to: the plan's own top level when it is a linked worktree of cwd's repo
-// (a sibling, or one nested under cwd such as .worktrees/x), else cwd. Only those: their config and gitdir sit in
-// cwd's .git, which the sandbox keeps unwritable, while another repo's .git (or a nested .git redirected elsewhere)
-// may be writable, and snapshot runs git there unsandboxed, where a core.fsmonitor or clean filter would run.
-function workRoot(cwd: string, path: string | undefined): string {
+// The checkout a plan belongs to: cwd when the plan is in cwd's checkout; another checkout of cwd's repo (a linked
+// worktree, sibling or nested such as .worktrees/x, or the primary checkout); undefined for any other repo. Only
+// checkouts of cwd's repo: their config and gitdir sit in its .git, which the sandbox keeps unwritable, while another
+// repo's .git (or a nested .git redirected elsewhere) may be writable, and snapshot runs git there unsandboxed, where
+// a core.fsmonitor or clean filter would run.
+function workRoot(cwd: string, path: string | undefined): string | undefined {
 	if (!path) return cwd;
 	const info = (dir: string) => git(dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--absolute-git-dir").trim().split("\n");
 	try {
 		const [own, common, gitDir] = info(dirname(resolve(cwd, path)));
 		const [mine, myCommon] = info(cwd);
-		return own && own !== mine && common === myCommon && gitDir!.startsWith(join(myCommon!, "worktrees") + "/") ? own : cwd;
+		if (!own || own === mine) return cwd;
+		return common === myCommon && (gitDir === myCommon || gitDir!.startsWith(join(myCommon!, "worktrees") + "/")) ? own : undefined;
 	} catch {
 		return cwd;
 	}
@@ -415,7 +417,7 @@ export default function (pi: ExtensionAPI) {
 		checkRounds = 0;
 		checksFailing = false;
 		showSwitch(ctx); // clears an `unreviewed` from the last prompt
-		seenRoot = workRoot(ctx.cwd, p.open > 0 || carried ? p.path : undefined); // planned, as at a settle: no ticks are new yet
+		seenRoot = workRoot(ctx.cwd, p.open > 0 || carried ? p.path : undefined) ?? ctx.cwd; // planned, as at a settle: no ticks are new yet
 		seen = snapshot(seenRoot);
 		startRoot = carried?.root ?? seenRoot; // a carried base stays paired with the repository it came from
 		base = carried?.base ?? seen?.split("\n", 1)[0];
@@ -448,6 +450,11 @@ export default function (pi: ExtensionAPI) {
 		const same = p.path === startPath; // another plan than at the prompt's start has no baseline: all its ticks are new
 		const planned = p.path && (p.open > 0 || p.done > (same ? startTicks : 0));
 		const root = workRoot(ctx.cwd, planned ? p.path : undefined);
+		if (!root) {
+			ctx.ui.setStatus("review", ctx.ui.theme.fg("warning", "unreviewed"));
+			ctx.ui.notify(`review gate: the plan ${p.path} is in another repository than ${ctx.cwd}, so its checks and the review did not run`, "warning");
+			return;
+		}
 		const now = snapshot(root);
 		if (!now) return;
 		const ticks = tickKey(ctx.cwd, p);
