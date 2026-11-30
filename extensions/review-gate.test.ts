@@ -1063,6 +1063,54 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 		assert.equal(reviewCount(), beforeStopped + 1);
 		assert.match(lastTask(), new RegExp(`git diff ${stoppedBase}`));
 
+		// Esc during step 3's check, nothing queued, then the next prompt unticks step 3: no check is left, so the carried
+		// round is dropped, and a later prompt that changes nothing is not reviewed again.
+		rPlan("x", " ");
+		handlers.before_agent_start({}, ctx); // r.md: steps 1 and 2 ticked
+		rPlan("x", "x");
+		change();
+		calls.length = 0;
+		const beforeUntick = reviewCount();
+		escOn("r-3");
+		assert.equal(await settle(), undefined);
+		assert.deepEqual(calls, ["r-3"]);
+		assert.equal(reviewCount(), beforeUntick);
+		seam.exec = mock;
+		handlers.before_agent_start({}, ctx); // carries step 3
+		rPlan("x", " ");
+		calls.length = 0;
+		assert.equal(await settle(), undefined);
+		assert.deepEqual(calls, [], "the stopped step is unticked: nothing to check");
+		assert.equal(reviewCount(), beforeUntick + 1);
+		handlers.before_agent_start({}, ctx); // nothing changes after it
+		assert.equal(await settle(), undefined);
+		assert.deepEqual(calls, []);
+		assert.equal(reviewCount(), beforeUntick + 1, "the carried round is gone");
+
+		// A failing check on r.md, then a switch to an open plan with nothing ticked and a change: reviewed, and the ALLOW's
+		// comments send the model back; the unchanged settle after them does not say r.md's checks still fail.
+		handlers.before_agent_start({}, ctx); // r.md: steps 1 and 2 ticked
+		outcomes["r-3"] = { out: "r-3 failed", code: 1 };
+		rPlan("x", "x");
+		change();
+		assert.equal((await settle()).continue, true);
+		outcomes["r-3"] = { out: "ok", code: 0 };
+		writeFileSync(join(repo, "docs/plans/b.md"), "- [ ] 1. one - files: a.txt - check: `b-1`\n");
+		activeFile = "docs/plans/b.md";
+		change();
+		writeFileSync(withNotes, "");
+		calls.length = 0;
+		const beforeB = reviewCount();
+		const noticedB = notices.length;
+		assert.equal((await settle()).entries[0].customType, "review-notes");
+		rmSync(withNotes);
+		assert.deepEqual(calls, []);
+		assert.equal(reviewCount(), beforeB + 1);
+		assert.equal(await settle(), undefined);
+		assert.equal(reviewCount(), beforeB + 1);
+		assert.doesNotMatch(notices.slice(noticedB).join("\n"), /plan checks still fail/);
+		activeFile = "docs/plans/r.md";
+
 		// A session in a linked worktree whose plan is in the repo's primary checkout: checks and review run there.
 		ctx.cwd = wt;
 		const primary = realpathSync(repo);

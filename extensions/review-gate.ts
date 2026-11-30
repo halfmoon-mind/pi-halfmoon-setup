@@ -474,6 +474,11 @@ export default function (pi: ExtensionAPI) {
 		const ticked = doc?.steps.filter((s) => s.done && !(same && startDone.has(s.n))) ?? [];
 		const finished = ticked.length > 0 && !doc!.steps.some((s) => !s.done);
 		const commands = [...new Set([...ticked.flatMap((s) => (s.check ? [s.check] : [])), ...(finished ? doc!.criteria : [])])];
+		if (!commands.length) {
+			// No checks to run (another plan or checkout, or the stopped steps unticked): an earlier failure or Esc-stopped round no longer applies.
+			checksFailing = false;
+			cut = undefined;
+		}
 		if (commands.length && checkRounds >= MAX_CHECK_ROUNDS) {
 			ctx.ui.notify(`review gate: the plan's checks already ran ${MAX_CHECK_ROUNDS} rounds this prompt, so they were not run again before the review`, "warning");
 		} else if (commands.length) {
