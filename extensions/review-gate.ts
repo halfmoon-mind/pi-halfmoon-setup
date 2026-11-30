@@ -340,7 +340,7 @@ export default function (pi: ExtensionAPI) {
 	let seenTicks = ""; // the plan and which of its steps are ticked, at the start and at the latest review
 	let startDone = new Set<number>(); // step numbers ticked at the prompt's start: their checks ran before
 	let checkRounds = 0;
-	let cut: { path?: string; steps: number[]; base?: string } | undefined; // a check round Esc stopped, for the next prompt
+	let cut: { path?: string; steps: number[]; base?: string; root: string } | undefined; // a check round Esc stopped, for the next prompt
 	let checksFailing = false;
 	const plan = (ctx: ExtensionContext) => {
 		const path = activePlan(ctx.sessionManager.getBranch());
@@ -411,8 +411,9 @@ export default function (pi: ExtensionAPI) {
 		checkRounds = 0;
 		checksFailing = false;
 		showSwitch(ctx); // clears an `unreviewed` from the last prompt
-		startRoot = seenRoot = workRoot(ctx.cwd, p.open > 0 || carried ? p.path : undefined); // planned, as at a settle: no ticks are new yet
-		seen = snapshot(startRoot);
+		seenRoot = workRoot(ctx.cwd, p.open > 0 || carried ? p.path : undefined); // planned, as at a settle: no ticks are new yet
+		seen = snapshot(seenRoot);
+		startRoot = carried?.root ?? seenRoot; // a carried base stays paired with the repository it came from
 		base = carried?.base ?? seen?.split("\n", 1)[0];
 		reviews = 0;
 		runStart = Date.now();
@@ -485,7 +486,7 @@ export default function (pi: ExtensionAPI) {
 				ctx.ui.setWidget("review", undefined);
 			}
 			if (results.length < commands.length || stop.signal.aborted) {
-				if (stop.signal.aborted && !ctx.hasPendingMessages()) cut = { path: p.path, steps: ticked.map((s) => s.n), base };
+				if (stop.signal.aborted && !ctx.hasPendingMessages()) cut = { path: p.path, steps: ticked.map((s) => s.n), base, root: startRoot };
 				rollBack();
 				return;
 			}

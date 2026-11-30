@@ -919,6 +919,64 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 		assert.equal(lastTask().split("\n", 1)[0], nested);
 		assert.match(lastTask(), new RegExp(`git diff ${fork}`));
 		assert.match(lastTask(), /follows the plan in docs\/plans\/w\.md\./);
+
+		// Esc during the checks of a worktree first used mid-prompt, nothing queued: the carried base keeps its repository,
+		// so the next prompt reviews the sibling from its fork, not from the main tip the stopped run started at.
+		const escOn = (at: string) =>
+			(seam.exec = async (command, cwd, options) => {
+				if (command !== at) return mock(command, cwd, options);
+				calls.push(command);
+				esc!("\x1b");
+				return { exitCode: null };
+			});
+		activeFile = "docs/plans/r.md";
+		const forkAt = rev(repo);
+		change();
+		commit(repo, "main only");
+		const mainTip = rev(repo);
+		handlers.before_agent_start({}, ctx); // r.md: all ticked, so the prompt starts in ctx.cwd at `mainTip`
+		const sib2 = join(realpathSync(mkdtempSync(join(tmpdir(), "review-gate-sib2-"))), "sib2");
+		git("worktree", "add", "-q", "--detach", sib2, forkAt);
+		wPlan(sib2);
+		activeFile = join(sib2, "docs/plans/w.md");
+		calls.length = 0;
+		const beforeSib2 = reviewCount();
+		escOn("w-1");
+		assert.equal(await settle(), undefined);
+		assert.deepEqual(calls, ["w-1"]);
+		assert.equal(reviewCount(), beforeSib2);
+		seam.exec = mock;
+		handlers.before_agent_start({}, ctx); // the next prompt, on the sibling's plan
+		calls.length = 0;
+		cwds.length = 0;
+		assert.equal(await settle(), undefined);
+		assert.deepEqual(calls, ["w-1"], "the stopped checks run again");
+		assert.deepEqual(cwds, [sib2]);
+		assert.equal(reviewCount(), beforeSib2 + 1);
+		assert.equal(lastTask().split("\n", 1)[0], sib2);
+		assert.match(lastTask(), new RegExp(`git diff ${forkAt}`));
+		assert.doesNotMatch(lastTask(), new RegExp(`git diff ${mainTip}`));
+
+		// The same with a repo that shares no commit with the stopped run's base: the next prompt warns and does not review.
+		activeFile = "docs/plans/r.md";
+		handlers.before_agent_start({}, ctx); // r.md: all ticked
+		activeFile = join(other, "docs/plans/w.md");
+		writeFileSync(join(other, "a.txt"), "other\n");
+		calls.length = 0;
+		const beforeOther2 = reviewCount();
+		escOn("w-1");
+		assert.equal(await settle(), undefined);
+		assert.deepEqual(calls, ["w-1"]);
+		seam.exec = mock;
+		handlers.before_agent_start({}, ctx); // the next prompt, on the other repo's plan
+		calls.length = 0;
+		cwds.length = 0;
+		const noticed = notices.length;
+		assert.equal(await settle(), undefined);
+		assert.deepEqual(calls, ["w-1"], "the stopped checks run again");
+		assert.deepEqual(cwds, [realpathSync(other)]);
+		assert.match(notices.slice(noticed).join("\n"), /shares no commit with the prompt's start[\s\S]*unreviewed/);
+		assert.equal(reviewCount(), beforeOther2);
 	} finally {
 		rmSync(slow, { force: true });
 		seam.exec = saved.exec;
