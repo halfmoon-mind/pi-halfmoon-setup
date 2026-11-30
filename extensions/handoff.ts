@@ -23,13 +23,22 @@ export const PLANS_DIR = "docs/plans/";
 
 type Entry = { type: string; customType?: string; data?: any; message?: any };
 
-/** What the session shows about its own state: context use, compactions, failed tool calls, review-gate BLOCKs. */
-export function signals(branch: Entry[], percent: number | null | undefined) {
+/**
+ * What the session shows about its own state: context use, compactions, failed tool calls, review-gate BLOCKs.
+ * Failed tool calls and BLOCKs count since `path` became the active plan; with no path, or none recorded, the whole branch counts.
+ */
+export function signals(branch: Entry[], percent: number | null | undefined, path?: string) {
+	let start = -1;
+	if (path !== undefined) {
+		const other = branch.findLastIndex((e) => e.type === "custom" && e.customType === PLAN_ENTRY && e.data?.path !== path);
+		start = branch.findIndex((e, i) => i > other && e.type === "custom" && e.customType === PLAN_ENTRY && e.data?.path === path);
+	}
 	let compactions = 0;
 	let toolErrors = 0;
 	let blocks = 0;
-	for (const e of branch) {
+	for (const [i, e] of branch.entries()) {
 		if (e.type === "compaction") compactions++;
+		else if (i < start) continue;
 		else if (e.type === "message" && e.message?.role === "toolResult" && e.message.isError) toolErrors++;
 		else if (e.type === "custom" && e.customType === "review-gate" && String(e.data?.verdict).startsWith("BLOCK")) blocks++;
 	}
@@ -156,7 +165,7 @@ export default function (pi: ExtensionAPI) {
 				}
 				pi.appendEntry(PLAN_ENTRY, { path });
 
-				const s = signals(ctx.sessionManager.getBranch() as Entry[], ctx.getContextUsage()?.percent);
+				const s = signals(ctx.sessionManager.getBranch() as Entry[], ctx.getContextUsage()?.percent, path);
 				// ponytail: under the eval the build never moves, so the one-shot measured run stays in one session rather than relying on a queued post-settle /handoff.
 				const reason = process.env.PI_EVAL === "1" ? undefined : (forcedReason(s) ?? (params.newSession ? "you judged this session messy" : undefined));
 				if (reason) {
@@ -166,7 +175,7 @@ export default function (pi: ExtensionAPI) {
 				}
 				const left = steps(ctx.cwd, path)?.open ?? 0;
 				const text = [
-					`Continue in this session (context ${s.percent == null ? "unknown" : `${Math.round(s.percent)}%`}, ${s.toolErrors} failed tool calls, ${s.blocks} review BLOCKs; ${left} plan step(s) left).`,
+					`Continue in this session (context ${s.percent == null ? "unknown" : `${Math.round(s.percent)}%`}, ${s.toolErrors} failed tool calls and ${s.blocks} review BLOCKs since this plan started; ${left} plan step(s) left).`,
 					// A worker's pi has no handoff tool, so it stops when compacted, and its next step goes to a fresh worker from here.
 					`In the session you planned in, hand the build to the worker subagent: "${kickoff(path).split("\n")[0]} Build the steps not yet ticked, in order, and tick each one ([x]) once its check passes. Stop before a step tagged (parallel ...) and report the steps left. If your context gets compacted, finish and tick the step you are on, then stop and report the steps left. Once all are ticked, run every success criteria command and report its output." When the next step not yet ticked is in a parallel group, or the worker stopped at one, run that group here. ${PARALLEL} When the worker returns with steps left, call handoff again before running a fresh worker on them. In a session handoff opened, keep building yourself.`,
 					"If this session is messy (many failed attempts, abandoned approaches, the user correcting course), call handoff again with newSession: true instead.",

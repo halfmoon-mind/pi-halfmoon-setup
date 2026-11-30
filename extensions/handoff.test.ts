@@ -23,6 +23,18 @@ test("signals count compactions, failed tool calls and review BLOCKs; a full or 
 	assert.equal(activePlan([{ type: "custom", customType: "handoff-plan", data: { path: "a.md" } }, { type: "custom", customType: "handoff-plan", data: { path: "b.md" } }]), "b.md");
 });
 
+test("signals count failed tool calls and BLOCKs since the plan became active; compactions stay session-wide", () => {
+	const error = { type: "message", message: { role: "toolResult", isError: true } };
+	const block = { type: "custom", customType: "review-gate", data: { verdict: "BLOCK: x" } };
+	const plan = (path: string) => ({ type: "custom", customType: "handoff-plan", data: { path } });
+	const branch = [{ type: "compaction" }, error, block, plan("a.md"), error, plan("b.md"), block, error, error, plan("a.md"), block];
+	assert.deepEqual(signals(branch, 20, "a.md"), { percent: 20, compactions: 1, toolErrors: 0, blocks: 1 }, "from the second A");
+	assert.deepEqual(signals(branch.slice(0, 9), 20, "b.md"), { percent: 20, compactions: 1, toolErrors: 2, blocks: 1 });
+	assert.deepEqual(signals(branch.slice(0, 5), 20, "a.md"), { percent: 20, compactions: 1, toolErrors: 1, blocks: 0 }, "the first A's run");
+	assert.deepEqual(signals(branch, 20), { percent: 20, compactions: 1, toolErrors: 4, blocks: 3 });
+	assert.deepEqual(signals(branch, 20, "none.md"), { percent: 20, compactions: 1, toolErrors: 4, blocks: 3 });
+});
+
 test("reviewed needs a successful plan-reviewer run, or a plan this session already has", () => {
 	const run = (results: any, toolName = "subagent") => [{ type: "message", message: { role: "toolResult", toolName, isError: false, details: results === undefined ? {} : { results } } }];
 	const ok = { agent: "plan-reviewer", exitCode: 0, stopReason: "stop" };
@@ -81,9 +93,12 @@ test("handoff stays in a clean session, and opens a new session with the plan wh
 	await assert.rejects(tools.handoff.execute("1", { plan: "docs/plans/none.md" }, undefined, undefined, ctx), /no plan file/);
 	await assert.rejects(tools.handoff.execute("1", { plan: "docs/plans/x.md" }, undefined, undefined, ctx), /plan-reviewer/);
 	assert.equal(entries.length, 0);
-	branch = [{ type: "message", message: { role: "toolResult", toolCallId: "r1", toolName: "subagent", isError: false, details: { results: [{ agent: "plan-reviewer", exitCode: 0, stopReason: "stop" }] } } }];
+	branch = [
+		{ type: "message", message: { role: "toolResult", isError: true } },
+		{ type: "message", message: { role: "toolResult", toolCallId: "r1", toolName: "subagent", isError: false, details: { results: [{ agent: "plan-reviewer", exitCode: 0, stopReason: "stop" }] } } }];
 
 	const stay = await tools.handoff.execute("1", { plan: "docs/plans/x.md" }, undefined, undefined, ctx);
+	assert.match(stay.content[0].text, /0 failed tool calls and 0 review BLOCKs since this plan started/);
 	assert.equal(stay.terminate, undefined);
 	assert.match(stay.content[0].text, /Continue in this session[\s\S]*1 plan step\(s\) left[\s\S]*worker subagent[\s\S]*compacted[\s\S]*fresh worker/);
 	assert.doesNotMatch(stay.content[0].text, /do it/, "the worker instruction keeps only the kickoff's first line");
