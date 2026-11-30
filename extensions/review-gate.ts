@@ -97,14 +97,17 @@ async function copyRepo(cwd: string, signal: AbortSignal) {
 const git = (cwd: string, ...args: string[]) =>
 	execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
 
-// The repository a plan belongs to: cwd when the plan is in cwd's repo, else the plan's own top level
-// (another worktree, also one nested under cwd such as .worktrees/x).
+// The repository a plan belongs to: the plan's own top level when it is a linked worktree of cwd's repo
+// (a sibling, or one nested under cwd such as .worktrees/x), else cwd. Only those: their config and gitdir sit in
+// cwd's .git, which the sandbox keeps unwritable, while another repo's .git (or a nested .git redirected elsewhere)
+// may be writable, and snapshot runs git there unsandboxed, where a core.fsmonitor or clean filter would run.
 function workRoot(cwd: string, path: string | undefined): string {
 	if (!path) return cwd;
-	const top = (dir: string) => git(dir, "rev-parse", "--show-toplevel").trim();
+	const info = (dir: string) => git(dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--absolute-git-dir").trim().split("\n");
 	try {
-		const own = top(dirname(resolve(cwd, path)));
-		return !own || own === top(cwd) ? cwd : own;
+		const [own, common, gitDir] = info(dirname(resolve(cwd, path)));
+		const [mine, myCommon] = info(cwd);
+		return own && own !== mine && common === myCommon && gitDir!.startsWith(join(myCommon!, "worktrees") + "/") ? own : cwd;
 	} catch {
 		return cwd;
 	}
@@ -401,8 +404,9 @@ export default function (pi: ExtensionAPI) {
 		seenTicks = tickKey(ctx.cwd, p);
 		startDone = new Set(parsed(ctx.cwd, p.path)?.steps.filter((s) => s.done).map((s) => s.n));
 		// Checks stopped by Esc with nothing queued end the run: this prompt runs them, and reviews from that run's base.
+		// Kept until a round runs in full, so a prompt interrupted before its checks carries it on.
 		const carried = cut?.path === p.path ? cut : undefined;
-		cut = undefined;
+		if (!carried) cut = undefined;
 		for (const n of carried?.steps ?? []) startDone.delete(n);
 		if (carried) {
 			seenTicks = "";

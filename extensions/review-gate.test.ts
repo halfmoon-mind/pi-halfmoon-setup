@@ -1,7 +1,7 @@
 // Run: node --import ./extensions/test-hooks.ts --test extensions/review-gate.test.ts
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { test } from "node:test";
@@ -791,7 +791,8 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 		}
 		assert.ok(cwds.every((c) => c === repo), "plans in ctx.cwd run their checks there");
 
-		// A plan in another repo (a worktree) runs its checks in that repo's top level.
+		// A plan in an unrelated repo, not a worktree of ctx.cwd's: its checks and review run in ctx.cwd, whose .git the
+		// sandbox keeps unwritable, since snapshot runs git unsandboxed in the root.
 		const other = mkdtempSync(join(tmpdir(), "review-gate-other-"));
 		execFileSync("git", ["init", "-q"], { cwd: other });
 		writeFileSync(join(other, "a.txt"), "1\n");
@@ -807,17 +808,17 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 		const beforeOther = reviewCount();
 		assert.equal(await settle(), undefined);
 		assert.deepEqual(calls, ["w-1"]);
-		assert.deepEqual(cwds, [realpathSync(other)]);
-		// It shares no commit with the prompt's start, so there is no base to review from.
-		assert.match(notices.at(-1)!, /shares no commit with the prompt's start[\s\S]*unreviewed/);
-		assert.equal(reviewCount(), beforeOther);
-
-		// Back on the in-repo plan, the root changes back, and the review resumes in ctx.cwd.
-		activeFile = "docs/plans/r.md";
-		assert.equal(await settle(), undefined);
+		assert.deepEqual(cwds, [repo]);
 		assert.equal(reviewCount(), beforeOther + 1);
 		const lastTask = () => readFileSync(log, "utf8").split("\n---\n").at(-2)!;
 		const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+		assert.equal(lastTask().split("\n", 1)[0], realpathSync(repo));
+		assert.match(lastTask(), new RegExp(`git diff ${head}`));
+
+		// Back on the in-repo plan, the review stays in ctx.cwd.
+		activeFile = "docs/plans/r.md";
+		assert.equal(await settle(), undefined);
+		assert.equal(reviewCount(), beforeOther + 2);
 		assert.equal(lastTask().split("\n", 1)[0], realpathSync(repo));
 		assert.match(lastTask(), new RegExp(`git diff ${head}`));
 
@@ -836,7 +837,7 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 		assert.equal(await settle(), undefined);
 		assert.deepEqual(calls, ["w-1"]);
 		assert.deepEqual(cwds, [wt]);
-		assert.equal(reviewCount(), beforeOther + 2);
+		assert.equal(reviewCount(), beforeOther + 3);
 		assert.equal(lastTask().split("\n", 1)[0], wt);
 		assert.match(lastTask(), new RegExp(`git diff ${head}`));
 		assert.match(lastTask(), /follows the plan in docs\/plans\/w\.md\./);
@@ -957,9 +958,10 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 		assert.match(lastTask(), new RegExp(`git diff ${forkAt}`));
 		assert.doesNotMatch(lastTask(), new RegExp(`git diff ${mainTip}`));
 
-		// The same with a repo that shares no commit with the stopped run's base: the next prompt warns and does not review.
+		// The same with the unrelated repo's plan: the stopped checks rerun in ctx.cwd, reviewed there from the stopped run's base.
 		activeFile = "docs/plans/r.md";
 		handlers.before_agent_start({}, ctx); // r.md: all ticked
+		const otherBase = rev(repo);
 		activeFile = join(other, "docs/plans/w.md");
 		writeFileSync(join(other, "a.txt"), "other\n");
 		calls.length = 0;
@@ -971,12 +973,94 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 		handlers.before_agent_start({}, ctx); // the next prompt, on the other repo's plan
 		calls.length = 0;
 		cwds.length = 0;
-		const noticed = notices.length;
 		assert.equal(await settle(), undefined);
 		assert.deepEqual(calls, ["w-1"], "the stopped checks run again");
-		assert.deepEqual(cwds, [realpathSync(other)]);
+		assert.deepEqual(cwds, [repo]);
+		assert.equal(reviewCount(), beforeOther2 + 1);
+		assert.equal(lastTask().split("\n", 1)[0], realpathSync(repo));
+		assert.match(lastTask(), new RegExp(`git diff ${otherBase}`));
+
+		// A repo `git init`ed under ctx.cwd, and a nested worktree whose .git file points at a gitdir outside ctx.cwd's .git
+		// (same common dir), are not linked worktrees of ctx.cwd's repo: their checks and review run in ctx.cwd.
+		const freshPlan = (at: string) => {
+			mkdirSync(join(at, "docs/plans"), { recursive: true });
+			writeFileSync(join(at, "docs/plans/w.md"), "- [x] 1. one - files: a.txt - check: `w-1`\n- [ ] 2. two - files: a.txt - check: `w-2`\n");
+			writeFileSync(join(at, "a.txt"), "wt\n");
+			execFileSync("git", ["add", "."], { cwd: at });
+			commit(at, "w");
+		};
+		const inner = join(realpathSync(repo), ".worktrees/inner");
+		mkdirSync(inner, { recursive: true });
+		execFileSync("git", ["init", "-q"], { cwd: inner });
+		freshPlan(inner);
+		git("worktree", "add", "-q", ".worktrees/redir");
+		const redir = join(realpathSync(repo), ".worktrees/redir");
+		const away = join(realpathSync(mkdtempSync(join(tmpdir(), "review-gate-gitdir-"))), "redir");
+		renameSync(join(realpathSync(repo), ".git/worktrees/redir"), away);
+		writeFileSync(join(away, "commondir"), `${join(realpathSync(repo), ".git")}\n`);
+		writeFileSync(join(redir, ".git"), `gitdir: ${away}\n`);
+		wPlan(redir);
+		const commonDir = (cwd: string) => execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, encoding: "utf8" }).trim();
+		assert.equal(commonDir(redir), commonDir(repo), "the redirected worktree still shares ctx.cwd's common dir");
+		for (const at of [inner, redir]) {
+			activeFile = "docs/plans/r.md";
+			handlers.before_agent_start({}, ctx); // r.md: all ticked
+			activeFile = join(at, "docs/plans/w.md");
+			calls.length = 0;
+			cwds.length = 0;
+			const before = reviewCount();
+			assert.equal(await settle(), undefined);
+			assert.deepEqual(calls, ["w-1"]);
+			assert.deepEqual(cwds, [repo], at);
+			assert.equal(reviewCount(), before + 1);
+			assert.equal(lastTask().split("\n", 1)[0], realpathSync(repo));
+		}
+
+		// A linked worktree on an orphan branch shares no commit with the prompt's start: its checks run there, and the
+		// turn warns and goes unreviewed.
+		activeFile = "docs/plans/r.md";
+		handlers.before_agent_start({}, ctx); // r.md: all ticked
+		const orph = join(realpathSync(mkdtempSync(join(tmpdir(), "review-gate-orph-"))), "orph");
+		git("worktree", "add", "-q", "--orphan", "-b", "orph", orph);
+		freshPlan(orph);
+		activeFile = join(orph, "docs/plans/w.md");
+		calls.length = 0;
+		cwds.length = 0;
+		const beforeOrph = reviewCount();
+		const noticed = notices.length;
+		assert.equal(await settle(), undefined);
+		assert.deepEqual(calls, ["w-1"]);
+		assert.deepEqual(cwds, [orph]);
 		assert.match(notices.slice(noticed).join("\n"), /shares no commit with the prompt's start[\s\S]*unreviewed/);
-		assert.equal(reviewCount(), beforeOther2);
+		assert.equal(reviewCount(), beforeOrph);
+
+		// Esc during the last step's check, nothing queued, then prompts interrupted before their checks (no settle, or a
+		// settle that did not complete): the stopped round is still carried, so the prompt that completes reruns it and
+		// reviews from the stopped run's base.
+		activeFile = "docs/plans/r.md";
+		rPlan("x", " ");
+		handlers.before_agent_start({}, ctx); // r.md: steps 1 and 2 ticked
+		const stoppedBase = rev(repo);
+		rPlan("x", "x");
+		change();
+		commit(repo, "stopped run");
+		calls.length = 0;
+		const beforeStopped = reviewCount();
+		escOn("r-3");
+		assert.equal(await settle(), undefined);
+		assert.deepEqual(calls, ["r-3"]);
+		assert.equal(reviewCount(), beforeStopped);
+		seam.exec = mock;
+		handlers.before_agent_start({}, ctx); // interrupted, no settle
+		handlers.before_agent_start({}, ctx); // interrupted, its settle did not complete
+		assert.equal(await handlers.agent_before_settle({ entries: [], outcome: "aborted", context: { llmMessages: [] } }, ctx), undefined);
+		assert.deepEqual(calls, ["r-3"]);
+		handlers.before_agent_start({}, ctx); // completes, with nothing changed after it
+		calls.length = 0;
+		assert.equal(await settle(), undefined);
+		assert.deepEqual(calls, ["r-3", "r-crit"], "the stopped checks run again");
+		assert.equal(reviewCount(), beforeStopped + 1);
+		assert.match(lastTask(), new RegExp(`git diff ${stoppedBase}`));
 	} finally {
 		rmSync(slow, { force: true });
 		seam.exec = saved.exec;
