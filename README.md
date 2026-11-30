@@ -227,7 +227,7 @@ extensions/
   checks.ts                 The plan step format: parse, lint, and run a check
   pdf-read.ts               read for PDFs: page text plus images where needed
   office-read.ts            read for .docx, .xlsx and .pptx: text plus images where needed
-  tab-follow-up.ts          Tab queues a follow-up while the agent runs
+  tab-follow-up.ts          Tab queues a follow-up while the agent runs; a message left queued by an aborted run goes back to the editor
   timing.ts                 Live prompt timer in the footer and a timing line after each prompt
   bash-times.ts             Typical bash durations per command, which timing.ts shows
   compact-tools.ts          Collapsed one-line rendering of read, grep, find, ls and bash calls

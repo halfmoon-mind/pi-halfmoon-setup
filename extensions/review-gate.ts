@@ -462,7 +462,7 @@ export default function (pi: ExtensionAPI) {
 			if (checksFailing) ctx.ui.notify("review gate: plan checks still fail and nothing changed since; unreviewed", "warning");
 			return checksFailing ? undefined : decisionCheck(event, ctx);
 		}
-		// A check round cut short by a queued message or Esc, or a review stopped by Esc, puts this back, so the next settle still runs them.
+		// A check round or a review cut short by a queued message or Esc puts this back, so the next settle still runs them.
 		const prev = { seen, seenRoot, seenTicks, checksFailing };
 		const rollBack = () => ({ seen, seenRoot, seenTicks, checksFailing } = prev);
 		seen = now;
@@ -484,7 +484,15 @@ export default function (pi: ExtensionAPI) {
 		} else if (commands.length) {
 			ctx.ui.setWidget("review", [ctx.ui.theme.fg("accent", "Running the plan's checks…")]);
 			// Esc stops the checks, with the review's listener: consumed only when a message is queued.
+			// A message queued meanwhile stops the running command too, so pi runs it without waiting for the check.
 			const stop = new AbortController();
+			const poll = setInterval(() => {
+				try {
+					if (ctx.hasPendingMessages()) stop.abort();
+				} catch {
+					stop.abort(); // a stale ctx
+				}
+			}, 500);
 			const unsubscribe = ctx.ui.onTerminalInput((data) => {
 				if (!matchesKey(data, "escape")) return undefined;
 				stop.abort();
@@ -498,10 +506,12 @@ export default function (pi: ExtensionAPI) {
 					results.push(await runCheck(c, root, stop.signal));
 				}
 			} finally {
+				clearInterval(poll);
 				unsubscribe();
 				ctx.ui.setWidget("review", undefined);
 			}
-			if (results.length < commands.length || stop.signal.aborted) {
+			// A message queued during the last check goes first too: the round reruns at the next settle.
+			if (results.length < commands.length || stop.signal.aborted || ctx.hasPendingMessages()) {
 				if (stop.signal.aborted && !ctx.hasPendingMessages()) cut = { path: p.path, steps: ticked.map((s) => s.n), base, root: startRoot };
 				rollBack();
 				return;
@@ -551,22 +561,19 @@ export default function (pi: ExtensionAPI) {
 		// The elapsed time shows the review is still going: it takes minutes while pi looks idle.
 		const reviewStart = Date.now();
 		let shown = 0;
-		let shownQueued = false;
 		let retrying = false;
 		let reviewerMessages: Message[] = [];
 		const showReview = (s: number) => {
-			const queued = ctx.hasPendingMessages();
-			const hint = queued ? " · Esc: skip the review and run the queued message" : "";
-			ctx.ui.setWidget("review", [ctx.ui.theme.fg("accent", `GPT reviewing ${readOnlyFails ? "a copy of the changes" : "the changes"}${retrying ? " again" : ""}${readOnlyFails ? " (sandbox unavailable)" : ""}…${s ? ` ${s >= 60 ? `${Math.floor(s / 60)}m` : ""}${s % 60}s` : ""}${hint}`), nowDoing(reviewerMessages, ctx.ui.theme.fg.bind(ctx.ui.theme))]);
+			ctx.ui.setWidget("review", [ctx.ui.theme.fg("accent", `GPT reviewing ${readOnlyFails ? "a copy of the changes" : "the changes"}${retrying ? " again" : ""}${readOnlyFails ? " (sandbox unavailable)" : ""}…${s ? ` ${s >= 60 ? `${Math.floor(s / 60)}m` : ""}${s % 60}s` : ""}`), nowDoing(reviewerMessages, ctx.ui.theme.fg.bind(ctx.ui.theme))]);
 			shown = s;
-			shownQueued = queued;
 		};
 		showReview(0);
 		let output = "";
 		let failure = "";
 		let result: Awaited<ReturnType<typeof runSingleAgent>> | undefined;
 		let v: Verdict | undefined;
-		// Esc stops the review and its verdict extraction; a stale ctx throws, which stops it too.
+		// A queued message (on the next poll) or Esc stops the review and its verdict extraction, so pi runs the message
+		// and the next settle reviews the same changes; a stale ctx throws, which stops it too.
 		const pending = new AbortController();
 		// With a message queued, the listener swallows Esc, since pi's own would move the message back into the editor
 		// and abort the session; pi then delivers it. With none, pi's Esc runs too and pi does not continue.
@@ -579,8 +586,9 @@ export default function (pi: ExtensionAPI) {
 			try {
 				const s = Math.floor((Date.now() - reviewStart) / 1000);
 				const queued = ctx.hasPendingMessages();
+				if (queued) pending.abort();
 				if (!queued) steered = false;
-				if ((s !== shown || queued !== shownQueued) && !pending.signal.aborted) showReview(s);
+				if (s !== shown && !pending.signal.aborted) showReview(s);
 			} catch {
 				pending.abort();
 			}
@@ -593,7 +601,7 @@ export default function (pi: ExtensionAPI) {
 			if (d) await rm(d, { recursive: true, force: true }).catch(() => {});
 		};
 		try {
-			// A review with no verdict runs once more; Esc and the timeout are not retried.
+			// A review with no verdict runs once more; a stop and the timeout are not retried.
 			for (let attempt = 1; ; attempt++) {
 				const timeout = AbortSignal.timeout(REVIEW_TIMEOUT_MS);
 				const signal = AbortSignal.any([timeout, pending.signal]);
@@ -697,7 +705,7 @@ export default function (pi: ExtensionAPI) {
 			if (!notes) return;
 			// The comments send the model back for a read-only triage; an unchanged repository and plan ticks mean the next settle does not review again.
 			const content = `The reviewer allowed the changes (${v.reason}) with these non-blocking comments. ${TRIAGE}\n\n${notes}`;
-			// A message queued during the review: an entry here would end the context, so pi would run a turn on the
+			// A message queued after the review's last poll: an entry here would end the context, so pi would run a turn on the
 			// comments alone before it; in that message's queue they go with it (steeringMode and followUpMode "all", as setup.sh sets).
 			if (ctx.hasPendingMessages()) {
 				pi.sendMessage({ customType: "review-notes", content, display: true }, { deliverAs: steered ? "steer" : "followUp" });

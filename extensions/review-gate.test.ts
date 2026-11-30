@@ -302,7 +302,7 @@ test("a prompt that changed the repo is reviewed before pi settles; a BLOCK send
 	assert.equal(notices.at(-1), "review: ok");
 });
 
-test("a queued message waits for the running review; Esc skips the review and the next settle reviews those changes; a delivered user message starts a new review budget", async () => {
+test("a queued message stops the running review, Esc stops it too, and the next settle reviews those changes; a delivered user message starts a new review budget", async () => {
 	const savedArgv1 = process.argv[1];
 	process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "review-gate-agent-"));
 	const repo = mkdtempSync(join(tmpdir(), "review-gate-repo-"));
@@ -337,7 +337,8 @@ test("a queued message waits for the running review; Esc skips the review and th
 	const statuses: Record<string, string | undefined> = {};
 	const widgets: Record<string, string[] | undefined> = {};
 	let esc: ((data: string) => any) | undefined;
-	const ui = { theme: { fg: (_color: string, text: string) => text }, setStatus: (key: string, text?: string) => (statuses[key] = text), setWidget: (key: string, lines?: string[]) => (widgets[key] = lines), notify: (msg: string) => notices.push(msg), onTerminalInput: (h: any) => ((esc = h), () => (esc = undefined)) };
+	const ui = { theme: { fg: (_color: string, text: string) => text }, setStatus: (key: string, text?: string) => (statuses[key] = text), setWidget: (key: string, lines?: string[]) => (widgets[key] = lines), notify: (msg: string) => (notices.push(msg), msg === "review: fine" && onFine?.()), onTerminalInput: (h: any) => ((esc = h), () => (esc = undefined)) };
+	let onFine: (() => void) | undefined; // a message queued after the review's last poll
 	let pending = false;
 	const ctx = { mode: "tui", cwd: repo, ui, sessionManager: { getBranch: () => [] }, hasPendingMessages: () => pending };
 	const settle = () => handlers.agent_before_settle({ entries: [], outcome: "completed", context: { llmMessages: [] } }, ctx);
@@ -356,34 +357,35 @@ test("a queued message waits for the running review; Esc skips the review and th
 		assert.equal(logged.length, 1);
 		assert.deepEqual(notices, ["review: fine"]);
 
-		// (a) A message queued while the reviewer runs waits for it; the widget offers Esc.
+		// (a) A message queued while the reviewer runs stops it on the next poll, so pi delivers the message; the next settle reviews those changes.
 		writeFileSync(join(repo, "a.txt"), "3\n");
 		writeFileSync(slow, "");
-		writeFileSync(withNotes, "");
-		let done = false;
-		const a = settle().finally(() => (done = true));
+		const a = settle();
 		await until(() => reviewCount() === 2);
 		pending = true;
-		await until(() => /Esc: skip the review and run the queued message/.test(widgets.review?.[0] ?? ""));
-		assert.equal(done, false, "the review keeps running");
+		let t = Date.now();
+		assert.equal(await a, undefined);
+		assert.ok(Date.now() - t < 2000, "the settle returns within a poll");
+		assert.ok(existsSync(slow), "the review was stopped, not finished");
 		assert.equal(logged.length, 1);
 		assert.equal(notices.length, 1);
+		assert.equal(sent.length, 0);
+		assert.equal(statuses.review, undefined);
+		assert.equal(widgets.review, undefined);
+		pending = false;
 		rmSync(slow);
-		assert.equal(await a, undefined, "no entry: one would end the context, and pi would answer the comments before the queued message");
-		assert.deepEqual(sent.map(([m, o]) => [m.customType, m.display, /## Suggestions[\s\S]*name it/.test(m.content), /review_triage/.test(m.content), o]), [["review-notes", true, true, true, { deliverAs: "followUp" }]], "the comments follow the queued message");
-		assert.deepEqual((await modelCalls("followUp", sent)).map((c) => c.slice(-2).map((t) => t.slice(0, 30))), [["next", "The reviewer allowed the chang"]], "one model call, with the queued message and then the comments");
-		rmSync(withNotes);
+		assert.equal(await settle(), undefined);
+		assert.equal(reviewCount(), 3);
 		assert.deepEqual(notices, ["review: fine", "review: fine"]);
 		assert.equal(logged.length, 2);
-		pending = false;
 
 		// (b) Esc with a message queued stops the review and is swallowed, so pi delivers the message.
 		writeFileSync(join(repo, "a.txt"), "4\n");
 		writeFileSync(slow, "");
 		const b = settle();
-		await until(() => reviewCount() === 3);
+		await until(() => reviewCount() === 4);
 		pending = true;
-		let t = Date.now();
+		t = Date.now();
 		assert.deepEqual(esc!("\x1b"), { consume: true });
 		assert.equal(await b, undefined);
 		assert.ok(Date.now() - t < 5000, "the settle returns promptly");
@@ -396,7 +398,7 @@ test("a queued message waits for the running review; Esc skips the review and th
 		// (c) Esc with nothing queued stops the review too, and pi's own Esc runs; the rollback reviews the same changes.
 		pending = false;
 		const c = settle();
-		await until(() => reviewCount() === 4);
+		await until(() => reviewCount() === 5);
 		t = Date.now();
 		assert.equal(esc!("\x1b"), undefined);
 		assert.equal(await c, undefined);
@@ -407,13 +409,13 @@ test("a queued message waits for the running review; Esc skips the review and th
 		// The stopped reviews were not counted: this is the prompt's third, and a further change hits the cap.
 		rmSync(slow);
 		assert.equal(await settle(), undefined);
-		assert.equal(reviewCount(), 5);
+		assert.equal(reviewCount(), 6);
 		assert.equal(notices.at(-1), "review: fine");
 		assert.equal(logged.length, 3);
 		writeFileSync(join(repo, "a.txt"), "5\n");
 		assert.equal(await settle(), undefined);
 		assert.match(notices.at(-1)!, /used its 3 reviews/);
-		assert.equal(reviewCount(), 5);
+		assert.equal(reviewCount(), 6);
 
 		// Custom and assistant messages keep the budget; a delivered user message resets it.
 		handlers.message_start({ message: { role: "custom" } }, ctx);
@@ -421,11 +423,11 @@ test("a queued message waits for the running review; Esc skips the review and th
 		writeFileSync(join(repo, "a.txt"), "6\n");
 		assert.equal(await settle(), undefined);
 		assert.match(notices.at(-1)!, /used its 3 reviews/);
-		assert.equal(reviewCount(), 5);
+		assert.equal(reviewCount(), 6);
 		handlers.message_start({ message: { role: "user" } }, ctx);
 		writeFileSync(join(repo, "a.txt"), "7\n");
 		assert.equal(await settle(), undefined);
-		assert.equal(reviewCount(), 6);
+		assert.equal(reviewCount(), 7);
 		assert.equal(notices.at(-1), "review: fine");
 
 		// A message queued with Enter is a steer, which pi delivers first, so the comments join it there.
@@ -433,15 +435,18 @@ test("a queued message waits for the running review; Esc skips the review and th
 		writeFileSync(join(repo, "a.txt"), "8\n");
 		writeFileSync(slow, "");
 		writeFileSync(withNotes, "");
+		onFine = () => {
+			handlers.input({ type: "input", text: "next", source: "interactive", streamingBehavior: "steer" }, ctx);
+			pending = true;
+		};
 		const steer = settle();
-		await until(() => reviewCount() === 7);
-		handlers.input({ type: "input", text: "next", source: "interactive", streamingBehavior: "steer" }, ctx);
-		pending = true;
+		await until(() => reviewCount() === 8);
 		rmSync(slow);
 		assert.equal(await steer, undefined);
 		assert.deepEqual(sent.map(([, o]) => o), [{ deliverAs: "steer" }]);
 		assert.deepEqual((await modelCalls("steer", sent)).map((c) => c.slice(-2).map((t) => t.slice(0, 30))), [["next", "The reviewer allowed the chang"]], "one model call, with the steer and then the comments");
 		assert.equal((await modelCalls("followUp", sent)).length, 2, "notes in the wrong queue would cost a call of their own");
+		onFine = undefined;
 		pending = false;
 		rmSync(withNotes);
 
@@ -454,21 +459,21 @@ test("a queued message waits for the running review; Esc skips the review and th
 			writeFileSync(join(repo, "a.txt"), `${n}\n`);
 			writeFileSync(slow, "");
 			writeFileSync(withNotes, "");
-			const requeued = settle();
-			await until(() => reviewCount() === n - 1);
-			if (!before) {
-				steerInput("steer");
+			onFine = () => {
+				steerInput("followUp");
 				pending = true;
-				await sleep(700);
-				pending = false; // Option+Up
+			};
+			const requeued = settle();
+			await until(() => reviewCount() === n);
+			if (!before) {
+				steerInput("steer"); // taken back within a poll, so the poll sees an empty queue
 				await sleep(700);
 			}
-			steerInput("followUp");
-			pending = true;
 			rmSync(slow);
-			assert.equal(await requeued, undefined);
-			assert.deepEqual(sent.map(([, o]) => o), [{ deliverAs: "followUp" }], `taken back ${before ? "before" : "during"} the review`);
-			assert.equal((await modelCalls("followUp", sent)).length, 1);
+			assert.equal(await requeued, undefined, "no entry: one would end the context, and pi would answer the comments before the queued message");
+			assert.deepEqual(sent.map(([m, o]) => [m.customType, m.display, /## Suggestions[\s\S]*name it/.test(m.content), /review_triage/.test(m.content), o]), [["review-notes", true, true, true, { deliverAs: "followUp" }]], `taken back ${before ? "before" : "during"} the review`);
+			assert.deepEqual((await modelCalls("followUp", sent)).map((c) => c.slice(-2).map((t) => t.slice(0, 30))), [["next", "The reviewer allowed the chang"]], "one model call, with the queued message and then the comments");
+			onFine = undefined;
 			pending = false;
 			rmSync(withNotes);
 			handlers.message_start({ message: { role: "user" } }, ctx);
@@ -731,13 +736,14 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 		assert.match(notices.at(-1)!, /plan checks still fail and nothing changed since; unreviewed/);
 		assert.equal(reviewCount(), reviewed + 2);
 
-		// Enter while the last check runs queues a steer after the settle started: the comments of the ALLOW that follows join it.
+		// Enter while the last check runs, which ends before the poll sees it: the steer still goes first, with no review
+		// and no plan-checks entry, and the next settle reruns the round and reviews.
 		rPlan("x", " ");
 		handlers.before_agent_start({}, ctx); // r.md: steps 1 and 2 ticked
 		rPlan("x", "x");
 		change();
-		writeFileSync(withNotes, "");
 		calls.length = 0;
+		const before = planChecks();
 		seam.exec = async (...args) => {
 			if (args[0] === "r-crit") {
 				handlers.input({ type: "input", text: "next", source: "interactive", streamingBehavior: "steer" }, ctx);
@@ -747,11 +753,15 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 		};
 		assert.equal(await settle(), undefined);
 		assert.deepEqual(calls, ["r-3", "r-crit"]);
-		assert.equal(reviewCount(), reviewed + 3);
-		assert.deepEqual(sent.map(([, o]) => o), [{ deliverAs: "steer" }]);
+		assert.equal(reviewCount(), reviewed + 2, "no review");
+		assert.equal(planChecks(), before, "no plan-checks entry");
+		assert.deepEqual(sent, []);
 		seam.exec = mock;
 		pending = false;
-		rmSync(withNotes);
+		calls.length = 0;
+		assert.equal(await settle(), undefined);
+		assert.deepEqual(calls, ["r-3", "r-crit"]);
+		assert.equal(reviewCount(), reviewed + 3);
 
 		// Esc during the checks stops them, on the first command and on the last: the round is not logged or reviewed,
 		// and the next settle reruns it. With a message queued, the Esc is consumed, as in the review.
@@ -770,6 +780,7 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 				if (command !== at) return mock(command, cwd, options);
 				calls.push(command);
 				pending = at === "r-crit";
+				if (pending) await until(() => !!options.signal?.aborted); // the queued message alone stops the running check
 				consumed = esc!("\x1b");
 				aborted = options.signal?.aborted;
 				return { exitCode: null };
