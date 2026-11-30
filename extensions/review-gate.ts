@@ -16,7 +16,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { ImageContent, Message, TextContent, Tool } from "@earendil-works/pi-ai";
 import { type BoundaryContextPreview, type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
@@ -96,6 +96,19 @@ async function copyRepo(cwd: string, signal: AbortSignal) {
 
 const git = (cwd: string, ...args: string[]) =>
 	execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+
+// The repository a plan belongs to: cwd when the plan is in cwd's repo, else the plan's own top level
+// (another worktree, also one nested under cwd such as .worktrees/x).
+function workRoot(cwd: string, path: string | undefined): string {
+	if (!path) return cwd;
+	const top = (dir: string) => git(dir, "rev-parse", "--show-toplevel").trim();
+	try {
+		const own = top(dirname(resolve(cwd, path)));
+		return !own || own === top(cwd) ? cwd : own;
+	} catch {
+		return cwd;
+	}
+}
 
 // Changes when a commit, an edit to a tracked or untracked file, or a new or deleted file does. Ignored files
 // (and so plan files) are left out.
@@ -315,7 +328,9 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	let base: string | undefined; // HEAD when the prompt started
+	let startRoot = ""; // the repository base is from: the plan's worktree, or ctx.cwd
 	let seen: string | undefined; // the repository at the prompt's start, then at the latest review
+	let seenRoot = ""; // which repository seen is from
 	let reviews = 0;
 	let runStart = 0; // when the prompt started: its run's assistant messages are stamped at or after it
 	// Ticked plan steps at the prompt's start and at the latest review: plans stay out of git, so a tick alone
@@ -325,6 +340,7 @@ export default function (pi: ExtensionAPI) {
 	let seenTicks = ""; // the plan and which of its steps are ticked, at the start and at the latest review
 	let startDone = new Set<number>(); // step numbers ticked at the prompt's start: their checks ran before
 	let checkRounds = 0;
+	let cut: { path?: string; steps: number[]; base?: string } | undefined; // a check round Esc stopped, for the next prompt
 	let checksFailing = false;
 	const plan = (ctx: ExtensionContext) => {
 		const path = activePlan(ctx.sessionManager.getBranch());
@@ -384,11 +400,20 @@ export default function (pi: ExtensionAPI) {
 		startTicks = p.done;
 		seenTicks = tickKey(ctx.cwd, p);
 		startDone = new Set(parsed(ctx.cwd, p.path)?.steps.filter((s) => s.done).map((s) => s.n));
+		// Checks stopped by Esc with nothing queued end the run: this prompt runs them, and reviews from that run's base.
+		const carried = cut?.path === p.path ? cut : undefined;
+		cut = undefined;
+		for (const n of carried?.steps ?? []) startDone.delete(n);
+		if (carried) {
+			seenTicks = "";
+			startTicks -= carried.steps.length;
+		}
 		checkRounds = 0;
 		checksFailing = false;
 		showSwitch(ctx); // clears an `unreviewed` from the last prompt
-		seen = snapshot(ctx.cwd);
-		base = seen?.split("\n", 1)[0];
+		startRoot = seenRoot = workRoot(ctx.cwd, p.open > 0 || carried ? p.path : undefined); // planned, as at a settle: no ticks are new yet
+		seen = snapshot(startRoot);
+		base = carried?.base ?? seen?.split("\n", 1)[0];
 		reviews = 0;
 		runStart = Date.now();
 	});
@@ -413,22 +438,24 @@ export default function (pi: ExtensionAPI) {
 	pi.on("agent_before_settle", async (event, ctx) => {
 		if (!gated(ctx.mode) || event.outcome !== "completed" || !base || off() || ctx.hasPendingMessages()) return; // pi continues for the queued message, and the next settle reviews
 		steered = false; // nothing is queued now, so an earlier steer was delivered or taken back; one queued during the checks below stays
-		const now = snapshot(ctx.cwd);
 		const p = plan(ctx);
-		if (!now) return;
-		const ticks = tickKey(ctx.cwd, p);
-		if (now === seen && ticks === seenTicks) {
-			if (checksFailing) ctx.ui.notify("review gate: plan checks still fail and nothing changed since; unreviewed", "warning");
-			return checksFailing ? undefined : decisionCheck(event, ctx);
-		}
-		// A check round cut short by a queued message, or a review stopped by Esc, puts this back, so the next settle still runs them.
-		const prev = { seen, seenTicks, checksFailing };
-		const rollBack = () => ({ seen, seenTicks, checksFailing } = prev);
-		seen = now;
-		seenTicks = ticks;
 		// A plan with steps left, or one this prompt ticked: a finished plan must not judge a later, unrelated request.
 		const same = p.path === startPath; // another plan than at the prompt's start has no baseline: all its ticks are new
 		const planned = p.path && (p.open > 0 || p.done > (same ? startTicks : 0));
+		const root = workRoot(ctx.cwd, planned ? p.path : undefined);
+		const now = snapshot(root);
+		if (!now) return;
+		const ticks = tickKey(ctx.cwd, p);
+		if (now === seen && root === seenRoot && ticks === seenTicks) {
+			if (checksFailing) ctx.ui.notify("review gate: plan checks still fail and nothing changed since; unreviewed", "warning");
+			return checksFailing ? undefined : decisionCheck(event, ctx);
+		}
+		// A check round cut short by a queued message or Esc, or a review stopped by Esc, puts this back, so the next settle still runs them.
+		const prev = { seen, seenRoot, seenTicks, checksFailing };
+		const rollBack = () => ({ seen, seenRoot, seenTicks, checksFailing } = prev);
+		seen = now;
+		seenRoot = root;
+		seenTicks = ticks;
 
 		// The harness runs the checks of steps this prompt ticked, then the success criteria once none is open.
 		const doc = planned ? parsed(ctx.cwd, p.path) : undefined;
@@ -439,18 +466,31 @@ export default function (pi: ExtensionAPI) {
 			ctx.ui.notify(`review gate: the plan's checks already ran ${MAX_CHECK_ROUNDS} rounds this prompt, so they were not run again before the review`, "warning");
 		} else if (commands.length) {
 			ctx.ui.setWidget("review", [ctx.ui.theme.fg("accent", "Running the plan's checks…")]);
+			// Esc stops the checks, with the review's listener: consumed only when a message is queued.
+			const stop = new AbortController();
+			const unsubscribe = ctx.ui.onTerminalInput((data) => {
+				if (!matchesKey(data, "escape")) return undefined;
+				stop.abort();
+				return ctx.hasPendingMessages() ? { consume: true } : undefined;
+			});
 			const results = [];
-			// ponytail: checks that already passed re-run each round; skip them if rounds get slow.
-			for (const c of commands) {
-				if (ctx.hasPendingMessages()) break;
-				results.push(await runCheck(c, ctx.cwd));
+			try {
+				// ponytail: checks that already passed re-run each round; skip them if rounds get slow.
+				for (const c of commands) {
+					if (ctx.hasPendingMessages() || stop.signal.aborted) break;
+					results.push(await runCheck(c, root, stop.signal));
+				}
+			} finally {
+				unsubscribe();
+				ctx.ui.setWidget("review", undefined);
 			}
-			ctx.ui.setWidget("review", undefined);
-			if (results.length < commands.length) {
+			if (results.length < commands.length || stop.signal.aborted) {
+				if (stop.signal.aborted && !ctx.hasPendingMessages()) cut = { path: p.path, steps: ticked.map((s) => s.n), base };
 				rollBack();
 				return;
 			}
 			checkRounds++;
+			cut = undefined; // a round that ran in full leaves nothing for the next prompt
 			pi.appendEntry("plan-checks", { results });
 			const failed = results.filter((r) => !r.ok);
 			checksFailing = failed.length > 0;
@@ -468,12 +508,26 @@ export default function (pi: ExtensionAPI) {
 			ctx.ui.notify(`review gate: this prompt used its ${MAX_REVIEWS} reviews, so its latest changes went unreviewed`, "warning");
 			return;
 		}
+		// A worktree first used mid-prompt: its diff starts where its branch left the prompt's commit.
+		let reviewBase = base;
+		if (root !== startRoot) {
+			try {
+				reviewBase = git(root, "merge-base", base, "HEAD").trim();
+			} catch {
+				ctx.ui.setStatus("review", ctx.ui.theme.fg("warning", "unreviewed"));
+				ctx.ui.notify(`review gate: ${root} shares no commit with the prompt's start (${base.slice(0, 12)}), so this turn went unreviewed`, "warning");
+				return;
+			}
+		}
 		reviews++;
 
 		const last = event.context.llmMessages.findLast((m) => m.role === "assistant");
 		const summary = last?.role === "assistant" ? last.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("\n") : "";
 		// The task is built per attempt, since a copy attempt names its copy.
-		const inputs = { base, messages: event.context.contextMessages ?? [], since: runStart, summary, plan: planned ? p.path : undefined, requirements: !!doc?.requirements.length }; // contextMessages is absent in an older-shaped event
+		// git gives the worktree's real path, so the plan's path is made real to match.
+		const planFile = planned ? resolve(ctx.cwd, p.path!) : undefined;
+		const planPath = planFile && relative(root, root === ctx.cwd ? planFile : realpathSync(planFile));
+		const inputs = { base: reviewBase, messages: event.context.contextMessages ?? [], since: runStart, summary, plan: planPath, requirements: !!doc?.requirements.length }; // contextMessages is absent in an older-shaped event
 
 		ctx.ui.setStatus("review", "reviewing…");
 		// pi clears its working loader at agent_end, before this hook, so a widget is what shows the wait.
@@ -532,15 +586,15 @@ export default function (pi: ExtensionAPI) {
 					if (readOnlyFails) {
 						await dropCopy(); // each attempt gets a fresh copy
 						try {
-							copy = await copyRepo(ctx.cwd, signal);
+							copy = await copyRepo(root, signal);
 						} catch (e) {
 							if (!signal.aborted) skipped = (e as Error).message;
 							throw e;
 						}
 					}
 					const task = reviewTask({ ...inputs, copy: copy && { dir: copy.root, repo: copy.top } });
-					const agents = discoverAgents(ctx.cwd, "user").agents;
-					result = await runSingleAgent(ctx.cwd, {}, agents, "reviewer", task, copy?.cwd, undefined, signal, (partial) => {
+					const agents = discoverAgents(root, "user").agents;
+					result = await runSingleAgent(root, {}, agents, "reviewer", task, copy?.cwd, undefined, signal, (partial) => {
 						reviewerMessages = partial.details?.results[0]?.messages ?? [];
 						try {
 							if (!pending.signal.aborted) showReview(shown);

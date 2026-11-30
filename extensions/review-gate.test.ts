@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { test } from "node:test";
 import { seam } from "./checks.ts";
 import reviewGate, { checkDecision, DECISION, decisionSkip, decisionTask, GAPS, parseVerdict, reviewNotes, reviewTask, runLog, snapshot } from "./review-gate.ts";
@@ -557,7 +557,7 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 		writeFileSync(join(repo, "docs/plans/p.md"), `- [${one}] 1. one - files: a.txt - check: \`check-1\`\n  prose\n- [${two}] 2. two - files: a.txt - check: \`check-2\`\n\n## Success criteria\n- \`crit\`\n- \`check-2\`\n`);
 	planFile(" ", " ");
 
-	// The reviewer's pi logs each task, waits while `slow` exists, and answers ALLOW.
+	// The reviewer's pi logs its cwd and each task, waits while `slow` exists, and answers ALLOW.
 	const dir = mkdtempSync(join(tmpdir(), "fake-pi-"));
 	const log = join(dir, "tasks.log");
 	const slow = join(dir, "slow");
@@ -566,7 +566,7 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 	writeFileSync(
 		process.argv[1],
 		`import { appendFileSync, existsSync } from "node:fs";
-		appendFileSync(${JSON.stringify(log)}, "task\\n---\\n");
+		appendFileSync(${JSON.stringify(log)}, process.cwd() + "\\n" + process.argv.at(-1) + "\\n---\\n");
 		const end = Date.now() + 120_000;
 		while (existsSync(${JSON.stringify(slow)}) && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
 		const text = "ALLOW: fine" + (existsSync(${JSON.stringify(withNotes)}) ? "\\n\\n## Suggestions\\n- a.txt:1 - name it" : "");
@@ -577,8 +577,10 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 	// Each check command's output and exit code, and the commands run.
 	const outcomes: Record<string, { out: string; code: number }> = { "check-1": { out: `${"x".repeat(3000)}END-1`, code: 1 }, "check-2": { out: "ok", code: 0 }, crit: { out: "crit failed", code: 2 } };
 	const calls: string[] = [];
-	seam.exec = async (command, _cwd, options) => {
+	const cwds: string[] = [];
+	seam.exec = async (command, cwd, options) => {
 		calls.push(command);
+		cwds.push(cwd);
 		options.onData(Buffer.from(outcomes[command]!.out));
 		return { exitCode: outcomes[command]!.code };
 	};
@@ -750,6 +752,173 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 		seam.exec = mock;
 		pending = false;
 		rmSync(withNotes);
+
+		// Esc during the checks stops them, on the first command and on the last: the round is not logged or reviewed,
+		// and the next settle reruns it. With a message queued, the Esc is consumed, as in the review.
+		for (const at of ["r-3", "r-crit"]) {
+			rPlan("x", " ");
+			handlers.before_agent_start({}, ctx); // r.md: steps 1 and 2 ticked
+			rPlan("x", "x");
+			change();
+			calls.length = 0;
+			const entries = planChecks();
+			const reviews = reviewCount();
+			let consumed: unknown;
+			let aborted: boolean | undefined;
+			// runCheck catches a throw, so what the check saw is asserted after the settle.
+			seam.exec = async (command, cwd, options) => {
+				if (command !== at) return mock(command, cwd, options);
+				calls.push(command);
+				pending = at === "r-crit";
+				consumed = esc!("\x1b");
+				aborted = options.signal?.aborted;
+				return { exitCode: null };
+			};
+			assert.equal(await settle(), undefined);
+			assert.equal(aborted, true, "Esc aborts the running check");
+			assert.deepEqual(consumed, at === "r-crit" ? { consume: true } : undefined);
+			assert.deepEqual(calls, at === "r-3" ? ["r-3"] : ["r-3", "r-crit"]);
+			assert.equal(planChecks(), entries, "no plan-checks entry");
+			assert.equal(reviewCount(), reviews, "no review");
+			assert.equal(esc, undefined, "the listener is gone");
+			seam.exec = mock;
+			pending = false;
+			calls.length = 0;
+			assert.equal(await settle(), undefined, "no further change, the checks still run");
+			assert.deepEqual(calls, ["r-3", "r-crit"]);
+			assert.equal(planChecks(), entries + 1);
+			assert.equal(reviewCount(), reviews + 1);
+		}
+		assert.ok(cwds.every((c) => c === repo), "plans in ctx.cwd run their checks there");
+
+		// A plan in another repo (a worktree) runs its checks in that repo's top level.
+		const other = mkdtempSync(join(tmpdir(), "review-gate-other-"));
+		execFileSync("git", ["init", "-q"], { cwd: other });
+		writeFileSync(join(other, "a.txt"), "1\n");
+		execFileSync("git", ["add", "."], { cwd: other });
+		execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"], { cwd: other });
+		mkdirSync(join(other, "docs/plans"), { recursive: true });
+		handlers.before_agent_start({}, ctx); // r.md: all ticked
+		activeFile = join(other, "docs/plans/w.md");
+		writeFileSync(activeFile, "- [x] 1. one - files: a.txt - check: `w-1`\n- [ ] 2. two - files: a.txt - check: `w-2`\n");
+		outcomes["w-1"] = { out: "ok", code: 0 };
+		calls.length = 0;
+		cwds.length = 0;
+		const beforeOther = reviewCount();
+		assert.equal(await settle(), undefined);
+		assert.deepEqual(calls, ["w-1"]);
+		assert.deepEqual(cwds, [realpathSync(other)]);
+		// It shares no commit with the prompt's start, so there is no base to review from.
+		assert.match(notices.at(-1)!, /shares no commit with the prompt's start[\s\S]*unreviewed/);
+		assert.equal(reviewCount(), beforeOther);
+
+		// Back on the in-repo plan, the root changes back, and the review resumes in ctx.cwd.
+		activeFile = "docs/plans/r.md";
+		assert.equal(await settle(), undefined);
+		assert.equal(reviewCount(), beforeOther + 1);
+		const lastTask = () => readFileSync(log, "utf8").split("\n---\n").at(-2)!;
+		const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+		assert.equal(lastTask().split("\n", 1)[0], realpathSync(repo));
+		assert.match(lastTask(), new RegExp(`git diff ${head}`));
+
+		// A linked worktree of the repo, made mid-prompt, with its plan given relative to ctx.cwd: reviewed there,
+		// from where its branch left the prompt's start, with the plan path relative to the worktree.
+		const wt = join(realpathSync(mkdtempSync(join(tmpdir(), "review-gate-wt-"))), "wt");
+		git("worktree", "add", "-q", wt);
+		mkdirSync(join(wt, "docs/plans"), { recursive: true });
+		writeFileSync(join(wt, "docs/plans/w.md"), "- [x] 1. one - files: a.txt - check: `w-1`\n- [ ] 2. two - files: a.txt - check: `w-2`\n");
+		writeFileSync(join(wt, "a.txt"), "wt\n");
+		execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "wt"], { cwd: wt });
+		activeFile = relative(repo, join(wt, "docs/plans/w.md"));
+		assert.ok(activeFile.startsWith(".."));
+		calls.length = 0;
+		cwds.length = 0;
+		assert.equal(await settle(), undefined);
+		assert.deepEqual(calls, ["w-1"]);
+		assert.deepEqual(cwds, [wt]);
+		assert.equal(reviewCount(), beforeOther + 2);
+		assert.equal(lastTask().split("\n", 1)[0], wt);
+		assert.match(lastTask(), new RegExp(`git diff ${head}`));
+		assert.match(lastTask(), /follows the plan in docs\/plans\/w\.md\./);
+
+		// A sibling worktree forked from a commit older than the prompt's start, switched to mid-prompt:
+		// its review starts at the fork, not at the prompt's HEAD.
+		const rev = (cwd: string) => execFileSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" }).trim();
+		const commit = (cwd: string, msg: string) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", msg], { cwd });
+		const wPlan = (at: string) => {
+			mkdirSync(join(at, "docs/plans"), { recursive: true });
+			writeFileSync(join(at, "docs/plans/w.md"), "- [x] 1. one - files: a.txt - check: `w-1`\n- [ ] 2. two - files: a.txt - check: `w-2`\n");
+			writeFileSync(join(at, "a.txt"), "wt\n");
+			commit(at, "wt");
+		};
+		const old = head;
+		change();
+		commit(repo, "newer");
+		const newer = rev(repo);
+		activeFile = "docs/plans/r.md";
+		handlers.before_agent_start({}, ctx); // r.md: all ticked, so the prompt starts in ctx.cwd at `newer`
+		const sib = join(realpathSync(mkdtempSync(join(tmpdir(), "review-gate-sib-"))), "sib");
+		git("worktree", "add", "-q", "-b", "sib", sib, old);
+		wPlan(sib);
+		activeFile = join(sib, "docs/plans/w.md");
+		calls.length = 0;
+		cwds.length = 0;
+		const beforeSib = reviewCount();
+		assert.equal(await settle(), undefined);
+		assert.deepEqual(calls, ["w-1"]);
+		assert.deepEqual(cwds, [sib]);
+		assert.equal(reviewCount(), beforeSib + 1);
+		assert.equal(lastTask().split("\n", 1)[0], sib);
+		assert.match(lastTask(), new RegExp(`git diff ${old}`));
+		assert.doesNotMatch(lastTask(), new RegExp(`git diff ${newer}`));
+
+		// Esc during the checks with nothing queued ends the run. The next prompt, with no edit of its own, reruns those
+		// checks and reviews from the stopped run's base, so the commit made in that run is still in the diff.
+		activeFile = "docs/plans/r.md";
+		rPlan("x", " ");
+		handlers.before_agent_start({}, ctx); // r.md: steps 1 and 2 ticked
+		const cutBase = rev(repo);
+		rPlan("x", "x");
+		change();
+		commit(repo, "cut run");
+		calls.length = 0;
+		const beforeCut = reviewCount();
+		seam.exec = async (command, cwd, options) => {
+			if (command !== "r-3") return mock(command, cwd, options);
+			calls.push(command);
+			esc!("\x1b");
+			return { exitCode: null };
+		};
+		assert.equal(await settle(), undefined);
+		assert.deepEqual(calls, ["r-3"]);
+		assert.equal(reviewCount(), beforeCut);
+		seam.exec = mock;
+		handlers.before_agent_start({}, ctx); // the next prompt: r.md all ticked, and nothing changes after it
+		calls.length = 0;
+		assert.equal(await settle(), undefined);
+		assert.deepEqual(calls, ["r-3", "r-crit"], "the stopped checks run again");
+		assert.equal(reviewCount(), beforeCut + 1);
+		assert.match(lastTask(), new RegExp(`git diff ${cutBase}`));
+
+		// A worktree nested under ctx.cwd (`git worktree add .worktrees/feature`, ignored as such trees usually are), made
+		// mid-prompt: its checks and review run there, from its fork commit.
+		writeFileSync(join(repo, ".gitignore"), ".worktrees/\n");
+		handlers.before_agent_start({}, ctx); // r.md: all ticked
+		const fork = rev(repo);
+		git("worktree", "add", "-q", ".worktrees/feature");
+		const nested = join(realpathSync(repo), ".worktrees/feature");
+		wPlan(nested);
+		activeFile = ".worktrees/feature/docs/plans/w.md";
+		calls.length = 0;
+		cwds.length = 0;
+		const beforeNested = reviewCount();
+		assert.equal(await settle(), undefined);
+		assert.deepEqual(calls, ["w-1"]);
+		assert.deepEqual(cwds, [nested]);
+		assert.equal(reviewCount(), beforeNested + 1);
+		assert.equal(lastTask().split("\n", 1)[0], nested);
+		assert.match(lastTask(), new RegExp(`git diff ${fork}`));
+		assert.match(lastTask(), /follows the plan in docs\/plans\/w\.md\./);
 	} finally {
 		rmSync(slow, { force: true });
 		seam.exec = saved.exec;
