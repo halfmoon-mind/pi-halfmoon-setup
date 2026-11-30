@@ -417,12 +417,18 @@ test("macOS: a read-only sandbox in a repo outside the temp dirs runs git, node 
 	const scratch = join("/tmp", unique("sandbox-ro"));
 	mkdirSync(repo);
 	const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "pipe" });
-	git("init", "-q");
-	writeFileSync(join(repo, "a.txt"), "1\n");
-	writeFileSync(join(repo, "t.test.mjs"), 'import test from "node:test"; test("ok", () => {});');
-	git("add", ".");
-	git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init");
-	writeFileSync(join(repo, "a.txt"), "2\n");
+	try {
+		// Fails when the tests themselves run in pi's sandbox, which denies .git/hooks writes: don't leave the dir behind.
+		git("init", "-q");
+		writeFileSync(join(repo, "a.txt"), "1\n");
+		writeFileSync(join(repo, "t.test.mjs"), 'import test from "node:test"; test("ok", () => {});');
+		git("add", ".");
+		git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init");
+		writeFileSync(join(repo, "a.txt"), "2\n");
+	} catch (e) {
+		rmSync(repo, { recursive: true, force: true });
+		throw e;
+	}
 	process.env.PI_SANDBOX_READONLY = "1";
 	delete process.env.PI_SANDBOX_ROOT;
 	const judged: any[] = [];
