@@ -6,6 +6,7 @@ import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { CURSOR_MARKER, getKeybindings, renderFakeCursor, visibleWidth } from "@earendil-works/pi-tui";
 import { PLAN_FIRST } from "./handoff.ts";
+import { kickoff, PLAN_BODY } from "./handoff-kickoff.ts";
 import tabFollowUp, { parseSuggestion, suggestionPrompt, tabAcceptsSuggestion, tabQueuesFollowUp, withGhost } from "./tab-follow-up.ts";
 
 test("Tab queues a follow-up only while running, with text, and no autocomplete menu", () => {
@@ -30,6 +31,7 @@ test("the prompt holds the last usable reply's end and the latest real user mess
 		message("user", `ask ${"u".repeat(2000)}`),
 		message("assistant", `${"a".repeat(5000)} pick A or B?`, { stopReason: "stop" }),
 		message("user", PLAN_FIRST),
+		message("user", `${kickoff("docs/plans/x.md")}${PLAN_BODY}SECRET PLAN`),
 		{ type: "custom_message", customType: "plan-first", content: "note" },
 		message("assistant", "failed", { stopReason: "error" }),
 		message("assistant", "stopped", { stopReason: "aborted" }),
@@ -37,7 +39,7 @@ test("the prompt holds the last usable reply's end and the latest real user mess
 	const prompt = suggestionPrompt(branch);
 	assert.ok(prompt.includes(`ask ${"u".repeat(996)}\n`) && !prompt.includes("u".repeat(997)));
 	assert.ok(prompt.endsWith(` pick A or B?`) && prompt.includes("a".repeat(4000 - 13)) && !prompt.includes("a".repeat(4000 - 12)));
-	assert.ok(![PLAN_FIRST, "note", "failed", "stopped"].some((text) => prompt.includes(text)));
+	assert.ok(![PLAN_FIRST, "note", "failed", "stopped", "SECRET PLAN", "Implement the plan"].some((text) => prompt.includes(text)));
 	assert.equal(suggestionPrompt([message("user", "hi")] as any), "");
 	assert.equal(suggestionPrompt([message("user", "hi"), { type: "message", message: { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall" }] } }] as any), "");
 });

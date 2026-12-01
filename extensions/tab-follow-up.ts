@@ -16,6 +16,7 @@ import type { Message } from "@earendil-works/pi-ai";
 import { CustomEditor, type ExtensionAPI, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { matchesKey, renderFakeCursor, replaceControlCharacters, stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { PLAN_FIRST } from "./handoff.ts";
+import { isHandoffKickoff } from "./handoff-kickoff.ts";
 
 export const WORKING_MESSAGE = "Working · Enter to steer · Tab to queue follow-up";
 
@@ -43,12 +44,13 @@ const textOf = (content: Message["content"]) =>
 export function suggestionPrompt(branch: readonly SessionEntry[]): string {
 	let reply: string | undefined;
 	let user: string | undefined;
-	// Custom entries (handoff's plan-first note among them) are not messages; a PLAN_FIRST user message is not the user's.
+	// Custom entries (handoff's plan-first note among them) are not messages; a PLAN_FIRST user message or a /handoff kickoff
+	// (which carries the plan's text) is not the user's.
 	for (const entry of branch.toReversed()) {
 		if (entry.type !== "message") continue;
 		const m = entry.message;
 		if (reply === undefined && m.role === "assistant" && m.stopReason !== "error" && m.stopReason !== "aborted") reply = textOf(m.content);
-		if (user === undefined && m.role === "user" && textOf(m.content) !== PLAN_FIRST) user = textOf(m.content);
+		if (user === undefined && m.role === "user" && textOf(m.content) !== PLAN_FIRST && !isHandoffKickoff(textOf(m.content))) user = textOf(m.content);
 	}
 	if (!reply?.trim()) return "";
 	return `The user's latest message:\n${(user ?? "").slice(0, 1000)}\n\nThe assistant's last reply:\n${reply.slice(-4000)}`;
