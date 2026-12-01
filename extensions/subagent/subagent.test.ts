@@ -32,40 +32,61 @@ test("the package's agents load with their models; user and project agents with 
 	});
 });
 
-test("only the package's reviewer is sandbox: read-only; a user reviewer.md without the key, or with another value, is not", () => {
-	const cwd = mkdtempSync(join(tmpdir(), "subagent-project-"));
-	freshAgentDir();
-	const sandboxes = Object.fromEntries(discoverAgents(cwd, "user").agents.map((a) => [a.name, a.sandbox]));
-	assert.equal(sandboxes.reviewer, "read-only");
-	for (const [name, sandbox] of Object.entries(sandboxes)) if (name !== "reviewer") assert.equal(sandbox, undefined, name);
+test("only the package's reviewer is mode: plan; a user reviewer.md without the key, or with mode: auto, is not", () => {
+	const saved = process.env.PI_CODING_AGENT_DIR;
+	try {
+		const cwd = mkdtempSync(join(tmpdir(), "subagent-project-"));
+		freshAgentDir();
+		const modes = Object.fromEntries(discoverAgents(cwd, "user").agents.map((a) => [a.name, a.mode]));
+		assert.equal(modes.reviewer, "plan");
+		for (const [name, mode] of Object.entries(modes)) if (name !== "reviewer") assert.equal(mode, undefined, name);
 
-	const user = join(freshAgentDir(), "agents");
-	agentFile(user, "reviewer", "user/model");
-	assert.equal(discoverAgents(cwd, "user").agents.find((a) => a.name === "reviewer")!.sandbox, undefined);
-	writeFileSync(join(user, "reviewer.md"), "---\nname: reviewer\ndescription: test\nsandbox: off\n---\n");
-	assert.equal(discoverAgents(cwd, "user").agents.find((a) => a.name === "reviewer")!.sandbox, undefined);
+		const user = join(freshAgentDir(), "agents");
+		agentFile(user, "reviewer", "user/model");
+		assert.equal(discoverAgents(cwd, "user").agents.find((a) => a.name === "reviewer")!.mode, undefined);
+		writeFileSync(join(user, "reviewer.md"), "---\nname: reviewer\ndescription: test\nmode: auto\n---\n");
+		assert.equal(discoverAgents(cwd, "user").agents.find((a) => a.name === "reviewer")!.mode, undefined);
+	} finally {
+		if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = saved;
+	}
 });
 
-test("an agent with sandbox: read-only is spawned with PI_SANDBOX_READONLY=1; an env override replaces it", async () => {
-	freshAgentDir();
-	const dir = mkdtempSync(join(tmpdir(), "fake-pi-"));
-	process.argv[1] = join(dir, "pi.mjs");
-	writeFileSync(
-		process.argv[1],
-		`const env = { ro: process.env.PI_SANDBOX_READONLY ?? null, sandbox: process.env.PI_SANDBOX ?? null };
-		const message = { role: "assistant", content: [{ type: "text", text: JSON.stringify(env) }], stopReason: "stop" };
-		console.log(JSON.stringify({ type: "message_end", message }));`,
-	);
-	const { agents } = discoverAgents(dir, "user");
-	const envOf = async (name: string, env?: NodeJS.ProcessEnv) => {
-		const r = await runSingleAgent(dir, {}, agents, name, "t", undefined, undefined, undefined, undefined, (results) => ({ mode: "single", agentScope: "user", projectAgentsDir: null, results }), env);
-		const last = r.messages.at(-1) as any;
-		return JSON.parse(last.content[0].text);
-	};
-	assert.equal((await envOf("reviewer")).ro, "1");
-	assert.equal((await envOf("scout")).ro, null);
-	const { PI_SANDBOX_READONLY: _, ...rest } = process.env;
-	assert.deepEqual(await envOf("reviewer", { ...rest, PI_SANDBOX: "off" }), { ro: null, sandbox: "off" });
+test("a child pi gets --plan=true for a mode: plan agent, while this pi is in plan, or with forcePlan; its task stays positional", async () => {
+	const saved = { argv1: process.argv[1], agentDir: process.env.PI_CODING_AGENT_DIR };
+	const KEY = Symbol.for("pi-halfmoon-setup/mode");
+	const mode = (globalThis as any)[KEY];
+	try {
+		freshAgentDir();
+		const dir = mkdtempSync(join(tmpdir(), "fake-pi-"));
+		process.argv[1] = join(dir, "pi.mjs");
+		writeFileSync(
+			process.argv[1],
+			`const args = process.argv.slice(2);
+			const text = JSON.stringify({ plan: args.includes("--plan=true"), task: args.at(-1) });
+			console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text }], stopReason: "stop" } }));`,
+		);
+		const run = async (name: string, forcePlan?: boolean) => {
+			const { agents } = discoverAgents(dir, "user");
+			const r = await runSingleAgent(dir, {}, agents, name, "t", undefined, undefined, undefined, undefined, (results) => ({ mode: "single", agentScope: "user", projectAgentsDir: null, results }), forcePlan);
+			return JSON.parse((r.messages.at(-1) as any).content[0].text);
+		};
+		(globalThis as any)[KEY] = { mode: "auto", flagApplied: true };
+		assert.deepEqual(await run("reviewer"), { plan: true, task: "Task: t" });
+		assert.deepEqual(await run("scout"), { plan: false, task: "Task: t" });
+		(globalThis as any)[KEY] = { mode: "plan", flagApplied: true };
+		assert.deepEqual(await run("scout"), { plan: true, task: "Task: t" });
+		(globalThis as any)[KEY] = { mode: "auto", flagApplied: true };
+		agentFile(join(process.env.PI_CODING_AGENT_DIR!, "agents"), "reviewer", "user/model");
+		assert.deepEqual(await run("reviewer"), { plan: false, task: "Task: t" }, "an overridden reviewer has no mode");
+		assert.deepEqual(await run("reviewer", true), { plan: true, task: "Task: t" });
+	} finally {
+		process.argv[1] = saved.argv1!;
+		if (saved.agentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = saved.agentDir;
+		if (mode === undefined) delete (globalThis as any)[KEY];
+		else (globalThis as any)[KEY] = mode;
+	}
 });
 
 test("a chain runs each agent on its own model and hands the previous step's output to the next", async () => {

@@ -105,8 +105,8 @@ export async function runSingleAgent(
 	signal: AbortSignal | undefined,
 	onUpdate: OnUpdateCallback | undefined,
 	makeDetails: (results: SingleResult[]) => SubagentDetails,
-	// The child's whole environment when given; the agent's `sandbox` is then not applied (the review gate's copy fallback).
-	env?: NodeJS.ProcessEnv,
+	// The child starts in plan mode (the review gate's reviewer), as it does for `mode: plan` or while this pi is in plan.
+	forcePlan = false,
 ): Promise<SingleResult> {
 	const agent = agents.find((a) => a.name === agentName);
 
@@ -132,6 +132,8 @@ export async function runSingleAgent(
 		args.push("--thinking", dispatchDefaults.thinkingLevel);
 	}
 	if (agent.tools && agent.tools.length > 0) args.push("--tools", agent.tools.join(","));
+	// mode.ts's state, read through globalThis rather than an import. `=true`: a bare --plan would take the task as its value.
+	if (forcePlan || agent.mode === "plan" || (globalThis as any)[Symbol.for("pi-halfmoon-setup/mode")]?.mode === "plan") args.push("--plan=true");
 
 	let tmpPromptDir: string | null = null;
 	let tmpPromptPath: string | null = null;
@@ -174,7 +176,6 @@ export async function runSingleAgent(
 				cwd: cwd ?? defaultCwd,
 				shell: false,
 				stdio: ["ignore", "pipe", "pipe"],
-				env: env ?? (agent.sandbox === "read-only" ? { ...process.env, PI_SANDBOX_READONLY: "1" } : process.env),
 			});
 			let buffer = "";
 

@@ -39,7 +39,7 @@ flowchart LR
 | **프롬프트 시간 표시** | 하단 표시줄의 경과 시간, 프롬프트마다의 요약 줄, bash 명령의 평소 소요 시간 ([자세히](#프롬프트-시간-표시)) |
 | **Claude CLI 연동** | 로그인된 `claude` CLI를 pi의 모델 프로바이더로 사용 |
 | **PDF·Office 읽기** | `read`가 텍스트를 보내고, 이미지가 필요한 페이지·슬라이드만 이미지로 함께 보냄 |
-| **샌드박스** | bash는 OS 샌드박스에서 실행되고, pi의 파일 도구도 같은 경로 규칙을 따름 |
+| **모드** | Shift+Tab으로 auto(분류기가 위험한 bash, write, edit를 막음)와 plan(읽기 전용)을 전환 |
 
 ## 빠른 시작
 
@@ -53,7 +53,7 @@ curl -fsSL https://raw.githubusercontent.com/halfmoon-mind/pi-halfmoon-setup/mai
 ./setup.sh
 ```
 
-macOS에서는 `setup.sh`가 없는 것만 설치하거나 로그인하므로, 다시 실행해도 바뀌는 것이 없습니다. Linux에서는 `apt-get install poppler-utils pandoc ripgrep bubblewrap socat libreoffice`부터 할 일을 출력만 합니다.
+macOS에서는 `setup.sh`가 없는 것만 설치하거나 로그인하므로, 다시 실행해도 바뀌는 것이 없습니다. Linux에서는 `apt-get install poppler-utils pandoc libreoffice`부터 할 일을 출력만 합니다.
 
 <details>
 <summary><code>setup.sh</code>가 하는 일</summary>
@@ -61,21 +61,20 @@ macOS에서는 `setup.sh`가 없는 것만 설치하거나 로그인하므로, �
 - Homebrew로 설치:
   - **poppler** — PDF 읽기
   - **pandoc** — Word 파일
-  - **ripgrep** — bash 샌드박스
   - **LibreOffice** — PowerPoint 슬라이드 이미지 (없으면 해당 슬라이드에 들어 있는 그림 원본만 보냄)
 - 이 패키지 설치: `pi install git:github.com/halfmoon-mind/pi-halfmoon-setup`
 - `claude auth login`과 `pi auth login openai` 실행
 - `~/.pi/agent/settings.json`에 아직 없는 [권장 설정](#권장-설정) 키만 추가
+- `~/.pi/agent/keybindings.json`에 생각 수준 키 설정이 없으면 `"app.thinking.cycle": "alt+t"`를 추가해 Shift+Tab으로 [모드](#모드)를 전환할 수 있게 함
 
 </details>
 
 <details>
 <summary>로컬 체크아웃 사용</summary>
 
-의존성을 먼저 설치한 뒤 체크아웃을 설치합니다(pi는 로컬 소스의 의존성을 설치하지 않습니다). `setup.sh`보다 먼저 설치하면 `setup.sh`가 `pi list`에서 체크아웃을 찾아 그대로 둡니다. 수정 후에는 pi에서 `/reload`를 실행하세요.
+체크아웃을 설치합니다(런타임 의존성이 없어 `npm ci`는 필요 없습니다). `setup.sh`보다 먼저 설치하면 `setup.sh`가 `pi list`에서 체크아웃을 찾아 그대로 둡니다. 수정 후에는 pi에서 `/reload`를 실행하세요.
 
 ```bash
-cd ~/projects/pi-halfmoon-setup && npm ci
 pi install ~/projects/pi-halfmoon-setup
 ```
 
@@ -154,11 +153,11 @@ pi 입력창에서 프롬프트 명령어 뒤에 작업을 적습니다.
 
 페이지와 슬라이드를 고르는 방식과 측정 결과는 [파일 읽기](docs/file-reading.ko.md)를 보세요.
 
-### 샌드박스
+### 모드
 
-bash는 OS 샌드박스 안에서 실행되어 프로젝트와 임시 디렉터리에만 쓰고, 허용된 호스트에만 접속하며, 목록에 있는 자격 증명 경로는 읽지 못합니다. pi의 파일 도구도 같은 경로 규칙을 따르고, 위험한 몇 가지 동작은 먼저 확인을 받습니다.
+Shift+Tab(또는 `/mode`)으로 auto와 plan을 전환합니다. auto에서는 명백히 무해하지 않은 bash, powershell, write, edit 호출을 실행 전에 `openai/gpt-6.1-terra`가 평가해 위험도가 높은 것을 막고, 여러 번 막힌 뒤에만 사용자에게 묻습니다. plan에서는 write와 edit가 `docs/plans/*.md`에만 되고, handoff는 거부되며, 상태를 바꿀 수 있는 bash는 막힙니다. 두 모드 모두 목록에 있는 자격 증명 경로는 읽지 못하게 합니다. 도구 정책일 뿐 OS 격리는 아닙니다.
 
-규칙, 막힌 접근의 제안, 에스컬레이션, `~/.pi/agent/sandbox.json` 설정, 다루지 않는 것은 [샌드박스](docs/sandbox.ko.md)에 있습니다.
+규칙, OpenAI로 가는 내용, Shift+Tab 설정, 다루지 않는 것은 [모드](docs/modes.ko.md)에 있습니다.
 
 ## 모델 선택
 
@@ -184,7 +183,7 @@ bash는 OS 샌드박스 안에서 실행되어 프로젝트와 임시 디렉터�
 | `reviewer` | `openai/gpt-6.2-sol:high` | 다른 모델 계열로 코드 품질과 보안 리뷰 |
 
 - Claude 모델명은 pi가 해석하는 부분 이름입니다. 역할과 모델은 [`agents/`](agents/)의 Markdown 파일에서 설정합니다.
-- [pi-web-access](https://www.npmjs.com/package/pi-web-access)가 설치되어 있으면(`pi install npm:pi-web-access`) `scout`, `planner`, `plan-reviewer`가 그 `web_search`, `fetch_content`, `get_search_content` 도구를 씁니다. 설치되어 있지 않으면 이 이름들은 무시됩니다. 리뷰 게이트도 쓰는 `reviewer`에는 주지 않습니다. 이 도구들은 OS 샌드박스 밖인 pi 프로세스에서 요청을 보내므로, 리뷰하는 코드의 프롬프트 인젝션이 읽기 전용 샌드박스가 막는 호스트로 데이터를 보낼 수 있기 때문입니다.
+- [pi-web-access](https://www.npmjs.com/package/pi-web-access)가 설치되어 있으면(`pi install npm:pi-web-access`) `scout`, `planner`, `plan-reviewer`가 그 `web_search`, `fetch_content`, `get_search_content` 도구를 씁니다. 설치되어 있지 않으면 이 이름들은 무시됩니다. 리뷰 게이트도 쓰는 `reviewer`에는 주지 않습니다. 모드 게이트가 이 도구들을 검사하지 않으므로, 리뷰하는 코드의 프롬프트 인젝션이 어디로든 데이터를 보낼 수 있기 때문입니다.
 - `subagent` 도구가 에이전트 목록과 `description`을 모델에 보여 주므로, 메인 모델이 스스로 위임할 수 있습니다(예: 논리 중심 하위 작업을 `deep-worker`에). 에이전트를 추가한 뒤에는 `/reload`를 실행하세요.
 
 **에이전트 범위:**
@@ -221,7 +220,7 @@ prompts/                    슬래시 명령어용 워크플로 템플릿
 extensions/
   router.ts                 router/auto 분류, 티어와 라우팅
   router.test.ts            라우터 테스트
-  sandbox/                  bash용 OS 샌드박스와 pi 파일 도구에 쓰는 같은 경로 검사
+  mode.ts                   auto/plan 모드: 실행 전 분류기 게이트, Shift+Tab과 /mode
   footer.ts                 라우팅된 tier와 모델, 세션 ID 앞 13자를 보여 주는 2줄 하단 표시줄
   review-gate.ts            프롬프트마다 변경을 리뷰하는 종료 전 게이트
   handoff.ts                계획 먼저 메모, handoff 도구, /handoff
@@ -236,7 +235,7 @@ extensions/
   test-hooks.ts             테스트에서 pi 패키지를 pi와 같은 방식으로 불러오는 설정
   subagent/                 서브에이전트 실행 및 에이전트 탐색
   pi-claude-cli/            Claude CLI 프로바이더
-docs/                       참고 문서: 작업 흐름, 라우팅, 파일 읽기, 샌드박스
+docs/                       참고 문서: 작업 흐름, 라우팅, 파일 읽기, 모드
 docs/images/                GitHub 소셜 미리보기 이미지
 bench/agent/                에이전트 평가 세트: 모델별 통과율과 거짓 완료율
 ```

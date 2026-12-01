@@ -144,7 +144,7 @@ test("handoff stays in a clean session, and opens a new session with the plan wh
 	assert.deepEqual(newEntries, [{ customType: "handoff-plan", data: { path: "docs/plans/x.md" } }]);
 	assert.match(kicked[0], /^Implement the plan in docs\/plans\/x\.md\.[\s\S]*success criteria[\s\S]*The plan[\s\S]*- \[ \] 1\. do it/);
 	assert.match(kicked[0], /in order[\s\S]*\(parallel A\)[\s\S]*`tasks` array[\s\S]*not to edit the plan file[\s\S]*tick the steps that pass yourself[\s\S]*Call handoff/);
-	assert.equal(isHandoffKickoff(kicked[0]!), true, "the sandbox's classifier recognizes the message /handoff sends");
+	assert.equal(isHandoffKickoff(kicked[0]!), true, "mode.ts's classifier recognizes the message /handoff sends");
 
 	await commands.handoff.handler("docs/plans/none.md", cmdCtx);
 	assert.match(notices[0], /usage: \/handoff/);

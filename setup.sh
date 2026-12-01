@@ -25,10 +25,11 @@ main() {
 	# Before the pi/claude checks, so Linux gets every step even when they are missing.
 	if [[ $OSTYPE != darwin* ]]; then
 		printf '%s\n' "setup.sh installs on macOS only. On Linux, run:" \
-			"  apt-get install poppler-utils pandoc ripgrep bubblewrap socat libreoffice" \
+			"  apt-get install poppler-utils pandoc libreoffice" \
 			"  if missing, install pi from https://pi.dev and Claude Code with: curl -fsSL https://claude.ai/install.sh | bash" \
 			"  pi install $pkg" "  claude auth login" "  pi auth login openai   (or export OPENAI_API_KEY)" \
-			"and add to ~/.pi/agent/settings.json: \"quietStartup\": \"header\", \"hideThinkingBlock\": true, \"steeringMode\": \"all\", \"followUpMode\": \"all\""
+			"and add to ~/.pi/agent/settings.json: \"quietStartup\": \"header\", \"hideThinkingBlock\": true, \"steeringMode\": \"all\", \"followUpMode\": \"all\"" \
+			"and add \"app.thinking.cycle\": \"alt+t\" to ~/.pi/agent/keybindings.json (frees Shift+Tab for auto/plan)"
 		exit 1
 	fi
 
@@ -38,7 +39,6 @@ main() {
 
 	need pdftotext poppler
 	need pandoc pandoc
-	need rg ripgrep
 	need soffice --cask libreoffice
 
 	# A local checkout's path contains the name too, so it counts as installed. A separate assignment so a failed list stops setup.
@@ -62,6 +62,23 @@ main() {
 			console.log(`→ settings.json: added ${added.join(", ")}`);
 		} else console.log("✓ settings.json");
 	'
+
+	# Moves thinking-level cycling off Shift+Tab, which mode.ts uses to switch auto/plan; a binding the user set is kept.
+	node -e '
+		const fs = require("fs"), path = require("path");
+		const file = path.join(process.env.PI_CODING_AGENT_DIR || path.join(process.env.HOME, ".pi/agent"), "keybindings.json");
+		const keys = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+		const set = ["app.thinking.cycle", "cycleThinkingLevel"].filter((k) => k in keys);
+		if (!set.length) {
+			keys["app.thinking.cycle"] = "alt+t";
+			fs.mkdirSync(path.dirname(file), { recursive: true });
+			fs.writeFileSync(file, JSON.stringify(keys, null, 2) + "\n");
+			console.log("→ keybindings.json: app.thinking.cycle → alt+t");
+		} else if (set.flatMap((k) => [keys[k]].flat()).some((v) => String(v).toLowerCase() === "shift+tab"))
+			console.log("! keybindings.json: app.thinking.cycle still uses shift+tab, so Shift+Tab cannot switch auto/plan; /mode works");
+		else console.log("✓ keybindings.json");
+	'
+	echo "Done. In a pi that is already running, /reload picks up the changes."
 }
 
 main "$@"

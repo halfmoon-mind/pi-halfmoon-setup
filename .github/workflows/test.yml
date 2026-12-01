@@ -22,8 +22,8 @@ jobs:
           version=$(npm view @earendil-works/pi-coding-agent version)
           npm install --prefix ~/.pi/agent/install/releases/$version @earendil-works/pi-coding-agent@$version
           echo $version > ~/.pi/agent/install/current-version
-      # pdf-read.ts reads PDFs through poppler, office-read.ts .docx through pandoc, and sandbox-runtime needs ripgrep.
-      - run: brew install poppler pandoc ripgrep
+      # pdf-read.ts reads PDFs through poppler, office-read.ts .docx through pandoc.
+      - run: brew install poppler pandoc
       - run: npm ci
       - run: npm test
       # The bench's session validation, outside the extensions/ glob npm test runs.

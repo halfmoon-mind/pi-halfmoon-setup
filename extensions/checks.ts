@@ -6,8 +6,7 @@
 
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { sandboxedBash } from "./sandbox/index.ts";
-import { risky } from "./sandbox/policy.ts";
+import { createLocalBashOperations } from "@earendil-works/pi-coding-agent";
 
 const TAIL = 2000;
 const NEW = / \(new\)$/;
@@ -95,16 +94,24 @@ export function lintPlan(cwd: string, text: string): string[] {
 	return problems;
 }
 
-/** Test seam: how a check runs (pi's sandboxed bash). */
-export const seam = { exec: sandboxedBash.exec };
+/** Test seam: how a check runs (pi's local bash). */
+export const seam = { exec: createLocalBashOperations().exec };
 
 export type CheckResult = { command: string; ok: boolean; exitCode: number | null; tail: string };
 
-/** Runs one check command; a throw (sandbox down, `timeout:600`) is a failure with its message as the tail. */
-export async function runCheck(command: string, cwd: string, signal?: AbortSignal): Promise<CheckResult> {
+/** What a check never runs, whatever the rater says. */
+function risky(command: string): string | undefined {
+	if (/\bsudo\b/.test(command)) return "bash runs sudo";
+	if (/\bgit\b[^;&|\n]*\bpush\b/.test(command)) return "bash runs git push";
+	if (/\brm\b[^;&|\n]*\s(-[a-zA-Z]*[rR]|--recursive)/.test(command)) return "bash deletes recursively (rm -r)";
+}
+
+/** Runs one check command once `authorize` gives no reason against it; a throw (`timeout:600`) is a failure with its message as the tail. */
+export async function runCheck(command: string, cwd: string, authorize: (command: string, cwd: string) => Promise<string | undefined>, signal?: AbortSignal): Promise<CheckResult> {
 	let out = "";
-	const r = risky("bash", { command }, cwd); // the tool_call hook's confirmation does not see harness runs; with no one to ask, a risky check is not run
-	if (r) return { command, ok: false, exitCode: null, tail: `not run: ${r}, which needs the user's confirmation` };
+	// Harness runs never pass the tool_call gate: a plan file's command is rated here, and no one is asked.
+	const r = risky(command) ?? (await authorize(command, cwd));
+	if (r !== undefined) return { command, ok: false, exitCode: null, tail: `not run: ${r || "refused"}` }; // "" is a reason too
 	try {
 		const { exitCode } = await seam.exec(command, cwd, { onData: (d) => (out = (out + d.toString()).slice(-TAIL)), signal, timeout: 600 });
 		return { command, ok: exitCode === 0, exitCode, tail: out };

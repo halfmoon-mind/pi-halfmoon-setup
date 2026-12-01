@@ -123,6 +123,8 @@ test("gated: tui always, print only under PI_EVAL=1, json and rpc never", () => 
 	}
 });
 
+const allow = async () => undefined;
+
 test("runCheck reports the exit code and the output's tail; a throw is a failure", async () => {
 	const exec = seam.exec;
 	const calls: any[] = [];
@@ -134,29 +136,45 @@ test("runCheck reports the exit code and the output's tail; a throw is a failure
 			else for (let i = 0; i < 30; i++) options.onData(Buffer.from(`${String(i).padStart(99, "-")}\n`));
 			return { exitCode: command === "ok" ? 0 : 1 };
 		};
-		assert.deepEqual(await runCheck("ok", "/r"), { command: "ok", ok: true, exitCode: 0, tail: "fine\n" });
-		const bad = await runCheck("bad", "/r");
+		assert.deepEqual(await runCheck("ok", "/r", allow), { command: "ok", ok: true, exitCode: 0, tail: "fine\n" });
+		const bad = await runCheck("bad", "/r", allow);
 		assert.equal(bad.ok, false);
 		assert.equal(bad.exitCode, 1);
 		assert.equal(bad.tail.length, 2000);
 		assert.ok(bad.tail.endsWith(`${"-".repeat(97)}29\n`));
-		assert.deepEqual(await runCheck("boom", "/r"), { command: "boom", ok: false, exitCode: null, tail: "timeout:300" });
+		assert.deepEqual(await runCheck("boom", "/r", allow), { command: "boom", ok: false, exitCode: null, tail: "timeout:300" });
 		assert.deepEqual(calls[0], { command: "ok", cwd: "/r", timeout: 600 });
 	} finally {
 		seam.exec = exec;
 	}
 });
 
-test("runCheck does not run a command the sandbox would ask about", async () => {
+test("runCheck does not run sudo, git push or rm -r", async () => {
 	const exec = seam.exec;
 	let ran = false;
 	try {
 		seam.exec = async () => ((ran = true), { exitCode: 0 });
 		for (const c of ["rm -rf ./scratch", "git push origin main", "sudo ls"]) {
-			const r = await runCheck(c, "/r");
+			const r = await runCheck(c, "/r", allow);
 			assert.equal(r.ok, false);
 			assert.match(r.tail, /^not run: /);
 		}
+		assert.equal(ran, false);
+	} finally {
+		seam.exec = exec;
+	}
+});
+
+test("runCheck does not run a command its authorizer gives a reason against", async () => {
+	const exec = seam.exec;
+	let ran = false;
+	const asked: string[][] = [];
+	try {
+		seam.exec = async () => ((ran = true), { exitCode: 0 });
+		const r = await runCheck("npm test", "/r", async (c, cwd) => (asked.push([c, cwd]), "rated high"));
+		assert.deepEqual(r, { command: "npm test", ok: false, exitCode: null, tail: "not run: rated high" });
+		assert.deepEqual(await runCheck("npm test", "/r", async () => ""), { command: "npm test", ok: false, exitCode: null, tail: "not run: refused" }, "an empty reason is still a reason");
+		assert.deepEqual(asked, [["npm test", "/r"]]);
 		assert.equal(ran, false);
 	} finally {
 		seam.exec = exec;

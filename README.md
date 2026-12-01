@@ -39,7 +39,7 @@ flowchart LR
 | **Prompt timing** | Live elapsed time in the footer, a summary line after each prompt, and typical bash durations ([details](#prompt-timing)) |
 | **Claude CLI provider** | Uses your logged-in `claude` CLI as a pi model provider |
 | **PDF & Office reading** | `read` sends text, plus images only for pages/slides that need them |
-| **Sandbox** | bash runs in an OS sandbox; pi's file tools follow the same path rules |
+| **Modes** | Shift+Tab switches auto (a classifier blocks risky bash, write and edit) and plan (read-only) |
 
 ## Quick start
 
@@ -53,7 +53,7 @@ curl -fsSL https://raw.githubusercontent.com/halfmoon-mind/pi-halfmoon-setup/mai
 ./setup.sh
 ```
 
-On macOS, `setup.sh` installs or signs in to only what is missing, so re-running it changes nothing. On Linux it prints the steps instead, starting with `apt-get install poppler-utils pandoc ripgrep bubblewrap socat libreoffice`.
+On macOS, `setup.sh` installs or signs in to only what is missing, so re-running it changes nothing. On Linux it prints the steps instead, starting with `apt-get install poppler-utils pandoc libreoffice`.
 
 <details>
 <summary>What <code>setup.sh</code> does</summary>
@@ -61,21 +61,20 @@ On macOS, `setup.sh` installs or signs in to only what is missing, so re-running
 - Installs with Homebrew:
   - **poppler** — PDF reading
   - **pandoc** — Word files
-  - **ripgrep** — bash sandbox
   - **LibreOffice** — PowerPoint slide images (without it, those slides come with their embedded pictures only)
 - Installs this package: `pi install git:github.com/halfmoon-mind/pi-halfmoon-setup`
 - Runs `claude auth login` and `pi auth login openai`
 - Adds [the recommended settings](#recommended-settings) to `~/.pi/agent/settings.json` where those keys are not set yet
+- Adds `"app.thinking.cycle": "alt+t"` to `~/.pi/agent/keybindings.json` when no thinking-level binding is set, so Shift+Tab can switch [modes](#modes)
 
 </details>
 
 <details>
 <summary>Using a local checkout</summary>
 
-Install its dependency first, then the checkout (pi does not install dependencies for a local source). Do this before `setup.sh`, which then finds the checkout in `pi list`. After editing, run `/reload` in pi.
+Install the checkout (it has no runtime dependencies, so no `npm ci`). Do this before `setup.sh`, which then finds the checkout in `pi list`. After editing, run `/reload` in pi.
 
 ```bash
-cd ~/projects/pi-halfmoon-setup && npm ci
 pi install ~/projects/pi-halfmoon-setup
 ```
 
@@ -154,11 +153,11 @@ Durations live in `~/.pi/agent/bash-times.json`, which stores only a hash of the
 
 See [docs/file-reading.md](docs/file-reading.md) for how pages and slides are picked and the measurements.
 
-### Sandbox
+### Modes
 
-bash runs in an OS sandbox that writes only in the project and temp dirs, reaches only allowed hosts, and cannot read the listed credential paths. pi's file tools follow the same paths, and a few risky actions ask first.
+Shift+Tab (or `/mode`) switches auto and plan. In auto, `openai/gpt-6.1-terra` rates each bash, powershell, write or edit call that is not plainly harmless before it runs and blocks the high-risk ones; you are asked only after repeated blocks. In plan, write and edit work only on `docs/plans/*.md`, handoff is refused, and bash that may change state is blocked. Both refuse reading the listed credential paths. These are tool policies, not OS isolation.
 
-See [docs/sandbox.md](docs/sandbox.md) for the rules, the access dialog, escalation, `sandbox.json`, and what it does not cover.
+See [docs/modes.md](docs/modes.md) for the rules, what goes to OpenAI, the Shift+Tab setup, and what it does not cover.
 
 ## Model selection
 
@@ -184,7 +183,7 @@ When classification fails, it uses `complex` on Opus. See [docs/routing.md](docs
 | `reviewer` | `openai/gpt-6.2-sol:high` | Reviews code quality and security with a different model family |
 
 - Claude model names are partial names that pi resolves. Set roles and models in [`agents/`](agents/).
-- If [pi-web-access](https://www.npmjs.com/package/pi-web-access) is installed (`pi install npm:pi-web-access`), `scout`, `planner` and `plan-reviewer` can use its `web_search`, `fetch_content` and `get_search_content` tools; without it the names are ignored. `reviewer`, which the review gate also runs, does not get them: they send requests from the pi process outside the OS sandbox, so prompt injection in reviewed code could send data to hosts the read-only sandbox blocks.
+- If [pi-web-access](https://www.npmjs.com/package/pi-web-access) is installed (`pi install npm:pi-web-access`), `scout`, `planner` and `plan-reviewer` can use its `web_search`, `fetch_content` and `get_search_content` tools; without it the names are ignored. `reviewer`, which the review gate also runs, does not get them: no mode gate checks those tools, so prompt injection in reviewed code could send data anywhere.
 - The `subagent` tool lists agents with their `description`, so the main model can delegate on its own (e.g. a logic-heavy subtask to `deep-worker`). Run `/reload` after adding an agent.
 
 **Agent scope:**
@@ -221,7 +220,7 @@ prompts/                    Workflow templates for slash commands
 extensions/
   router.ts                 router/auto: classification, tiers and routing
   router.test.ts            Router tests
-  sandbox/                  OS sandbox for bash, and the same path checks for pi's file tools
+  mode.ts                   auto/plan modes: the pre-run classifier gate, Shift+Tab and /mode
   footer.ts                 Two-line footer with the routed tier and model, and the session ID's first 13 characters
   review-gate.ts            Stop-time review of each prompt's changes
   handoff.ts                Plan-first note, the handoff tool, and /handoff
@@ -236,7 +235,7 @@ extensions/
   test-hooks.ts             Loads pi's packages in tests the way pi does
   subagent/                 Subagent runs and agent discovery
   pi-claude-cli/            Claude CLI provider
-docs/                       Reference: workflow, routing, file reading, sandbox
+docs/                       Reference: workflow, routing, file reading, modes
 docs/images/                GitHub social preview image
 bench/agent/                Agent eval set: pass and false-done rates per model
 ```

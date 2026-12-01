@@ -1,4 +1,4 @@
-// The handoff kickoff message, dependency-free so the sandbox can tell a generated one from the user's own words.
+// The handoff kickoff message, dependency-free so mode.ts's classifier can tell a generated one from the user's own words.
 
 export const KICKOFF_START = "Implement the plan in ";
 // Between the kickoff and the copy of the plan /handoff sends with it.

@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
-import compactTools, { compact, groupCalls, hideWhenCollapsed, shortCommand, summary } from "./compact-tools.ts";
+import compactTools, { compact, groupCalls, hideWhenCollapsed, seam, shortCommand, summary } from "./compact-tools.ts";
 import pdfRead from "./pdf-read.ts";
 
 const theme = { fg: (_: string, t: string) => t, bg: (_: string, t: string) => t, bold: (t: string) => t } as any;
@@ -27,15 +27,14 @@ test("pi's looking-around tools and bash are all replaced", () => {
 test("bash times out after 600s unless the call gives its own timeout", async () => {
 	const tools: Record<string, any> = {};
 	compactTools({ registerTool: (t: any) => (tools[t.name] = t), on: () => {} } as any);
-	const LIVE = Symbol.for("pi-halfmoon-setup/sandbox-exec");
-	const prev = (globalThis as any)[LIVE];
+	const prev = seam.exec;
 	const seen: unknown[] = [];
-	(globalThis as any)[LIVE] = async (_c: string, _cwd: string, o: any) => (seen.push(o.timeout), { exitCode: 0 });
+	seam.exec = async (_c: string, _cwd: string, o: any) => (seen.push(o.timeout), { exitCode: 0 });
 	try {
 		await tools.bash.execute("a", { command: "true" }, undefined, undefined, undefined);
 		await tools.bash.execute("b", { command: "true", timeout: 1200 }, undefined, undefined, undefined);
 	} finally {
-		(globalThis as any)[LIVE] = prev;
+		seam.exec = prev;
 	}
 	assert.deepEqual(seen, [600, 1200]);
 });

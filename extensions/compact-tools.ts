@@ -8,6 +8,7 @@ import { basename } from "node:path";
 import {
 	createBashToolDefinition,
 	createFindToolDefinition,
+	createLocalBashOperations,
 	createGrepToolDefinition,
 	createLsToolDefinition,
 	type ExtensionAPI,
@@ -15,7 +16,6 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Box, type Component, Container, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { bashFor, sandboxedBash } from "./sandbox/index.ts";
 
 type RenderResult = NonNullable<ToolDefinition["renderResult"]>;
 type RenderCall = NonNullable<ToolDefinition["renderCall"]>;
@@ -133,12 +133,14 @@ function shortCallWhenCollapsed(render: RenderCall): RenderCall {
 	};
 }
 
+/** Test seam: what runs a bash command. */
+export const seam = { exec: createLocalBashOperations().exec };
+
 export default function (pi: ExtensionAPI) {
 	for (const def of [createGrepToolDefinition(process.cwd()), createFindToolDefinition(process.cwd()), createLsToolDefinition(process.cwd())]) {
 		pi.registerTool(compact(def));
 	}
-	// bash runs in sandbox/index.ts's OS sandbox; the call keeps the command as the model wrote it.
-	const bash = createBashToolDefinition(process.cwd(), { operations: sandboxedBash });
+	const bash = createBashToolDefinition(process.cwd(), { operations: { exec: (c, cwd, o) => seam.exec(c, cwd, o) } });
 	// pi's bash has no default timeout, so a command that never ends (a grep from ~) held the turn until Esc.
 	const TIMEOUT = 600;
 	const parameters = Type.Object({
@@ -152,9 +154,7 @@ export default function (pi: ExtensionAPI) {
 		parameters,
 		// A call without one still runs (and shows its command): validation comes after this.
 		prepareArguments: (args: any) => (args && typeof args === "object" && args.description === undefined ? { ...args, description: "" } : args),
-		// Each call's own operations, keyed by the validated params (before the copy) so the sandbox finds its gate verdict.
-		execute: (id, params, ...rest) =>
-			createBashToolDefinition(process.cwd(), { operations: bashFor(params) }).execute(id, { ...params, timeout: params.timeout ?? TIMEOUT }, ...rest),
+		execute: (id, params, ...rest) => bash.execute(id, { ...params, timeout: params.timeout ?? TIMEOUT }, ...rest),
 		renderCall: shortCallWhenCollapsed(bash.renderCall!),
 		renderResult: hideWhenCollapsed(bash.renderResult!),
 	});

@@ -164,7 +164,7 @@ export function estimate(id: string): number | undefined {
 	return median >= 20000 ? median : undefined;
 }
 
-/** A result whose duration says nothing about the command: aborted, timed out or stopped by the sandbox. */
+/** A result whose duration says nothing about the command: aborted, timed out, or stopped by the sandbox in sessions from before it was removed. */
 export const excluded = (text: string) => /Command aborted|Command timed out after|\[sandbox:/.test(text);
 
 /** Fills a missing store from the bash calls in past sessions, once: the first pi to claim the file does it. */

@@ -35,7 +35,7 @@ Read each source yourself and quote it; never restate the caller's summary. For 
 What the plan relies on being true, one line each:
 - A1. `agent_before_settle` entries are committed without `continue` — checked: <pi>/core/agent-session.js:1637-1642
 - A2. The device keeps the socket open while the app is in the background — agreed: user, 2026-11-20
-- A3. The sandbox reports a start failure to the parent — unchecked: the failure happens inside the child and nothing returns it
+- A3. The child pi reports its exit code to the parent — unchecked: the integration has not been verified
 
 List each item the caller passed as decided, and each fact about the code, an API or a tool a step builds on. Read the line that shows it yourself and cite it (`file:line`, comma-separated); for a decided preference, cite the code it builds on. `— agreed:` is only for what the code cannot show and the user accepted. When the code contradicts a decided item or leaves a gap in it (a case it does not handle, a path that cannot work), write ` — unchecked: <what the code shows>` instead of building on it silently; handoff refuses the plan until the caller checks it, or asks the user and changes the plan.
 
