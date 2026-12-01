@@ -523,7 +523,7 @@ test("the default export gates tool_call; rateCheck rates a plan check in auto m
 	assert.equal(s.calls.length, 0, "not rated in plan");
 });
 
-test("a read-only command whose glob, brace or ~user can expand to a credential path is rated", async () => {
+test("a read-only command with a glob, brace, ~user or .. operand is rated, since it may reach a credential path", async () => {
 	const prev = process.env.PI_CODING_AGENT_DIR;
 	const agent = join(tmp(), "agent");
 	mkdirSync(agent);
@@ -534,13 +534,16 @@ test("a read-only command whose glob, brace or ~user can expand to a credential 
 		const rated = [`cat ${agent}/*.json`, `cat ${agent}/auth.js?n`, `cat ${agent}/{auth,x}.json`, `head ${join(agent, "..")}/*/auth.json`, "cat ~/*", "cat ~/.s*/id_rsa", `cat ~${process.env.USER ?? "me"}/x`];
 		for (const c of rated) assert.equal(await s.bash(c), undefined, c);
 		assert.equal(s.calls.length, rated.length, "each one rated");
+		// A glob in the project too: notes.md may be a symlink to auth.json, and *.md matches it.
+		symlinkSync(join(agent, "auth.json"), join(s.ctx.cwd, "notes.md"));
+		assert.equal(await s.bash("cat notes.md"), undefined);
 		for (const c of ["cat *.md", "ls src/*"]) assert.equal(await s.bash(c), undefined, c);
-		assert.equal(s.calls.length, rated.length, "a glob in the project is not");
+		assert.equal(s.calls.length, rated.length + 3, "each one rated");
 		// The shell follows link before ..: link/../auth.json opens the agent dir's auth.json, which resolve() cannot see.
 		mkdirSync(join(agent, "sub"));
 		symlinkSync(join(agent, "sub"), join(s.ctx.cwd, "link"));
 		assert.equal(await s.bash("cat link/../auth.json"), undefined);
-		assert.equal(s.calls.length, rated.length + 1, "an operand with .. is rated");
+		assert.equal(s.calls.length, rated.length + 4, "an operand with .. is rated");
 	} finally {
 		if (prev === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = prev;

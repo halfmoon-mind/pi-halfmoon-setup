@@ -447,7 +447,8 @@ export default function (pi: ExtensionAPI) {
 			cut = undefined;
 		}
 		if (commands.length && getMode() === "plan") {
-			ctx.ui.notify("review gate: plan checks are not run in plan mode; switch to auto to run them", "warning");
+			cut = { path: p.path, steps: ticked.map((s) => s.n), base, root: startRoot }; // carried, as an Esc-stopped round, to the next prompt
+			ctx.ui.notify("review gate: plan checks are not run in plan mode; they run at the next prompt in auto", "warning");
 		} else if (commands.length && checkRounds >= MAX_CHECK_ROUNDS) {
 			ctx.ui.notify(`review gate: the plan's checks already ran ${MAX_CHECK_ROUNDS} rounds this prompt, so they were not run again before the review`, "warning");
 		} else if (commands.length) {
@@ -481,7 +482,10 @@ export default function (pi: ExtensionAPI) {
 				ctx.ui.setWidget("review", undefined);
 			}
 			// Switched to plan mid-round (rateCheck refuses each check from then on): as for a round in plan mode, its results are dropped and the review still runs.
-			if (getMode() === "plan") ctx.ui.notify("review gate: switched to plan mode, so the remaining plan checks were not run", "warning");
+			if (getMode() === "plan") {
+				cut = { path: p.path, steps: ticked.map((s) => s.n), base, root: startRoot };
+				ctx.ui.notify("review gate: switched to plan mode, so the plan checks were not run; they run at the next prompt in auto", "warning");
+			}
 			// A steer queued during the last check goes first too: the round reruns at the next settle.
 			else if (results.length < commands.length || stop.signal.aborted || steerQueued()) {
 				if (stop.signal.aborted && !ctx.hasPendingMessages()) cut = { path: p.path, steps: ticked.map((s) => s.n), base, root: startRoot };

@@ -1315,7 +1315,8 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 });
 
 // One settle of the gate in a fresh repo whose plan has two checks ticked: what was rated or run, the notices and the reviewer's argv.
-async function planRound({ mode, judge, reviewerMd }: { mode: "auto" | "plan"; judge: () => Promise<unknown>; reviewerMd?: string }) {
+// `thenAuto`: then switch to auto and run one more prompt, which changes nothing; `ranNext` is what it rated or ran.
+async function planRound({ mode, judge, reviewerMd, thenAuto }: { mode: "auto" | "plan"; judge: () => Promise<unknown>; reviewerMd?: string; thenAuto?: boolean }) {
 	const KEY = Symbol.for("pi-halfmoon-setup/mode");
 	const saved = { argv1: process.argv[1], agentDir: process.env.PI_CODING_AGENT_DIR, exec: seam.exec, judge: modeSeam.judge, mode: (globalThis as any)[KEY] };
 	process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "review-gate-agent-"));
@@ -1354,7 +1355,13 @@ async function planRound({ mode, judge, reviewerMd }: { mode: "auto" | "plan"; j
 		writeFileSync(join(repo, "docs/plans/p.md"), "- [x] 1. one - files: a.txt - check: `check-1`\n\n## Success criteria\n- `crit`\n");
 		writeFileSync(join(repo, "a.txt"), "2\n");
 		const settled = await handlers.agent_before_settle({ entries: [], outcome: "completed", context: { llmMessages: [] } }, ctx);
-		return { settled, ran, notices, argv: JSON.parse(readFileSync(args, "utf8")) as string[] };
+		const first = { settled, ran: [...ran], notices: [...notices], argv: JSON.parse(readFileSync(args, "utf8")) as string[] };
+		if (!thenAuto) return { ...first, ranNext: [] as string[] };
+		(globalThis as any)[KEY].mode = "auto";
+		ran.length = 0;
+		handlers.before_agent_start({}, ctx);
+		await handlers.agent_before_settle({ entries: [], outcome: "completed", context: { llmMessages: [] } }, ctx);
+		return { ...first, ranNext: [...ran] };
 	} finally {
 		seam.exec = saved.exec;
 		modeSeam.judge = saved.judge;
@@ -1372,9 +1379,19 @@ test("in plan mode the plan's checks are not run, and the review still runs", as
 	const r = await planRound({ mode: "plan", judge: LOW });
 	assert.equal(r.settled, undefined);
 	assert.deepEqual(r.ran, [], "no check runs or is rated");
-	assert.ok(r.notices.includes("review gate: plan checks are not run in plan mode; switch to auto to run them"), r.notices.join("\n"));
+	assert.ok(r.notices.includes("review gate: plan checks are not run in plan mode; they run at the next prompt in auto"), r.notices.join("\n"));
 	assert.equal(r.notices.at(-1), "review: fine");
 	assert.ok(r.argv.includes("--plan=true"), "the reviewer runs in plan mode");
+});
+
+test("checks skipped in plan mode run at the next prompt in auto, though it changes nothing", async () => {
+	const KEY = Symbol.for("pi-halfmoon-setup/mode");
+	const r = await planRound({ mode: "plan", judge: LOW, thenAuto: true });
+	assert.deepEqual(r.ran, []);
+	assert.deepEqual(r.ranNext, ["judge", "check-1", "judge", "crit"]);
+	let first = true; // only the first rating switches to plan
+	const s = await planRound({ mode: "auto", judge: async () => (first && ((globalThis as any)[KEY].mode = "plan"), (first = false), { risk: "low", reason: "" }), thenAuto: true });
+	assert.deepEqual(s.ranNext, ["judge", "check-1", "judge", "crit"], "also those a mid-round switch skipped");
 });
 
 test("a switch to plan during a round's first check starts no more checks; their results are dropped and the review still runs", async () => {
@@ -1382,7 +1399,7 @@ test("a switch to plan during a round's first check starts no more checks; their
 	const r = await planRound({ mode: "auto", judge: async () => (((globalThis as any)[KEY].mode = "plan"), { risk: "low", reason: "" }) });
 	assert.equal(r.settled, undefined, "no failed-checks message goes to the agent");
 	assert.deepEqual(r.ran, ["judge"], "check-1 was refused after its rating, and crit was never rated or run");
-	assert.ok(r.notices.includes("review gate: switched to plan mode, so the remaining plan checks were not run"), r.notices.join("\n"));
+	assert.ok(r.notices.includes("review gate: switched to plan mode, so the plan checks were not run; they run at the next prompt in auto"), r.notices.join("\n"));
 	assert.equal(r.notices.at(-1), "review: fine");
 });
 

@@ -8,7 +8,7 @@
 
 The default. A call runs unrated when it is plainly harmless; anything else goes to `openai/gpt-6.1-terra`, which rates it `low` or `high`. Low runs silently. High is blocked, and the model is told why and not to retry or work around it.
 
-- **bash** runs unrated only for one listed read command with no `;`, `&`, `|`, `>`, `<`, backtick, `$` or newline: `ls`, `cat`, `head`, `tail`, `wc`, `pwd`, `echo`, `which`, `file`, `stat`, `du`, `df`, `tree`, `rg`, `grep`, or `git` with `status`, `diff`, `log`, `show`, `rev-parse`, `ls-files` or `blame`. Flags that make those write or run code (`rg --pre`, `git --output` or `--ext-diff`, `tree -o`, `file -C`, and similar) and any argument that names a credential path send it to the classifier. `find` and `git branch` are always rated. A listed command can still run code through a repository config that was already planted (a git config that `git status` reads, for example); that is accepted.
+- **bash** runs unrated only for one listed read command with no `;`, `&`, `|`, `>`, `<`, backtick, `$` or newline: `ls`, `cat`, `head`, `tail`, `wc`, `pwd`, `echo`, `which`, `file`, `stat`, `du`, `df`, `tree`, `rg`, `grep`, or `git` with `status`, `diff`, `log`, `show`, `rev-parse`, `ls-files` or `blame`. Flags that make those write or run code (`rg --pre`, `git --output` or `--ext-diff`, `tree -o`, `file -C`, and similar) an argument that names a credential path, and any glob, brace, `~user` or `..` operand (whose matches or target the gate cannot see, such as a symlink to a credential) send it to the classifier. `find` and `git branch` are always rated. A listed command can still run code through a repository config that was already planted (a git config that `git status` reads, for example); that is accepted.
 - **powershell** is always rated, since PowerShell runs a parenthesized argument as a command.
 - **write** and **edit** run unrated only for a path inside the project (pi's cwd) with no component starting with `.`, through no symlink, in a project that is not `/`, your home dir, or under a dot dir in your home. Everything else is rated.
 - Other tools are not checked (see Not covered).
@@ -33,7 +33,7 @@ For reading and planning. `pi --plan` starts in it.
 ## The review gate and plan checks
 
 - The review gate's `reviewer` always runs in plan, whatever its agent file says (a user `reviewer.md` replaces the package's, frontmatter included). Its task tells it not to bypass a denied command and to list what it could not run under `Unverified`.
-- The checks a handoff plan lists run in the harness, outside the tool gate. In auto each is rated like a bash call at its cwd, with the plan file's text treated as untrusted, and a high, a failure or an abort means it is not run; `sudo`, `git push` and `rm -r` never run. In plan none runs, and pi says so.
+- The checks a handoff plan lists run in the harness, outside the tool gate. In auto each is rated like a bash call at its cwd, with the plan file's text treated as untrusted, and a high, a failure or an abort means it is not run; `sudo`, `git push` and `rm -r` never run. In plan (also after a switch to plan mid-round) none runs, pi says so, and those checks run at the next prompt after you switch to auto.
 
 ## Switching
 

@@ -231,12 +231,9 @@ function readsCredential(command: string, cwd: string): boolean {
 			if (/^~[^/]/.test(c)) return true; // ~user expands to a home the path check below cannot see
 			// The OS follows a symlink before `..` (link/../auth.json), while resolve() drops both: rated, not guessed.
 			if (c.split("/").includes("..")) return true;
-			if (!/[*?[{]/.test(c)) return credential(shellPath(c, cwd));
-			// A glob or brace expands in the shell: rated when the dir it expands in holds, or is under, a credential path.
-			const parts = c.split("/");
-			const fixed = parts.slice(0, parts.findIndex((s) => /[*?[{]/.test(s))).join("/");
-			const dir = shellPath(fixed || (c.startsWith("/") ? "/" : "."), cwd);
-			return credential(dir) || credentialPaths().some((d) => within(dir, d) || within(real(dir), d));
+			// A glob or brace expands in the shell to paths not checked here, any of which may be a symlink to a credential: rated.
+			if (/[*?[{]/.test(c)) return true;
+			return credential(shellPath(c, cwd));
 		}),
 	);
 }
