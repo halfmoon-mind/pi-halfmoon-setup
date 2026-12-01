@@ -179,6 +179,9 @@ function toCwd(path: string, cwd: string): string {
 	return resolve(cwd, p);
 }
 
+/** The path the shell opens for an operand: only a leading ~ expands (no @ prefix or space folding, as pi's file tools do). */
+const shellPath = (c: string, cwd: string) => (c === "~" ? homedir() : c.startsWith("~/") ? join(homedir(), c.slice(2)) : resolve(cwd, c));
+
 /** Every file read may open: pi's resolveReadPath and its macOS filename fallbacks, and pdf-read.ts's resolve. */
 function readTargets(path: string, cwd: string): string[] {
 	const p = toCwd(path, cwd);
@@ -228,11 +231,11 @@ function readsCredential(command: string, cwd: string): boolean {
 			if (/^~[^/]/.test(c)) return true; // ~user expands to a home the path check below cannot see
 			// The OS follows a symlink before `..` (link/../auth.json), while resolve() drops both: rated, not guessed.
 			if (c.split("/").includes("..")) return true;
-			if (!/[*?[{]/.test(c)) return credential(toCwd(c, cwd));
+			if (!/[*?[{]/.test(c)) return credential(shellPath(c, cwd));
 			// A glob or brace expands in the shell: rated when the dir it expands in holds, or is under, a credential path.
 			const parts = c.split("/");
 			const fixed = parts.slice(0, parts.findIndex((s) => /[*?[{]/.test(s))).join("/");
-			const dir = toCwd(fixed || (c.startsWith("/") ? "/" : "."), cwd);
+			const dir = shellPath(fixed || (c.startsWith("/") ? "/" : "."), cwd);
 			return credential(dir) || credentialPaths().some((d) => within(dir, d) || within(real(dir), d));
 		}),
 	);
@@ -331,7 +334,12 @@ export async function gate(event: { toolName: string; input: Record<string, unkn
 		return block(`${mode} mode: ${(e as Error).message}`); // a path that cannot be resolved is not allowed
 	}
 	const v = await rate(() => seam.judge({ tool, ...call, cwd: ctx.cwd, mode, ...context(ctx) }, ctx, signal, session));
-	const ended = () => (session.aborted ? block(`${mode} mode: the session ended while this was pending; run it again`) : signal?.aborted ? block(`${mode} mode: operation aborted`) : undefined);
+	// A mode switch while rated or asked: the verdict was for the old mode, so nothing runs on it.
+	const ended = () =>
+		session.aborted ? block(`${mode} mode: the session ended while this was pending; run it again`)
+		: signal?.aborted ? block(`${mode} mode: operation aborted`)
+		: state().mode !== mode ? block(`${state().mode} mode: the mode changed while this was pending; run it again`)
+		: undefined;
 	const stopped = ended();
 	if (stopped) return stopped;
 	if (mode === "plan") return v.risk === "low" ? undefined : block(`plan mode: ${v.reason}${hint}`);

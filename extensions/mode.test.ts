@@ -559,3 +559,32 @@ test("on Windows, ~\\ resolves to home as pi resolves it, so a write there is ra
 		Object.defineProperty(process, "platform", platform);
 	}
 });
+
+test("a switch of mode while a call is rated or asked about blocks it: the verdict was for the old mode", async () => {
+	const s = await harness();
+	s.next = async () => (setMode("plan"), LOW);
+	assert.deepEqual(await s.bash("mkdir docs/generated"), { block: true, reason: "plan mode: the mode changed while this was pending; run it again" });
+	const u = fakeUI();
+	const t = await harness({ ui: u.ui });
+	t.next = async () => HIGH;
+	for (let i = 0; i < 3; i++) await t.bash("rm -rf x");
+	u.answer = async () => (setMode("plan"), true);
+	assert.deepEqual(await t.bash("rm -rf x"), { block: true, reason: "plan mode: the mode changed while this was pending; run it again" }, "a Yes given after the switch runs nothing");
+});
+
+test("a shell operand is resolved as the shell opens it: @name is a file named @name, not name", async () => {
+	const prev = process.env.PI_CODING_AGENT_DIR;
+	const agent = join(tmp(), "agent");
+	mkdirSync(agent);
+	writeFileSync(join(agent, "auth.json"), "{}"); // a fake credential
+	process.env.PI_CODING_AGENT_DIR = agent;
+	try {
+		const s = await harness();
+		symlinkSync(join(agent, "auth.json"), join(s.ctx.cwd, "@identity"));
+		assert.equal(await s.bash("cat @identity"), undefined);
+		assert.equal(s.calls.length, 1, "rated: the symlink reaches auth.json");
+	} finally {
+		if (prev === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = prev;
+	}
+});
