@@ -220,13 +220,14 @@ export function readOnly(command: string): boolean {
 	return !words.slice(1).some((w) => /[*?[{]/.test(w) || flags.test(w.replace(/['"\\]/g, "")));
 }
 
-/** Whether a word of a read-only command (or its part after `=`, as in --file=…) names a credential path. */
+/** Whether a word of a read-only command (or its part after `=`, as in --file=…, or a short option's attached value) names a credential path. */
 function readsCredential(command: string, cwd: string): boolean {
 	// Any mention of a credential dir is rated too, whatever the path around it.
 	const bare = command.replace(/['"\\]/g, "");
 	if (CREDENTIAL_DIRS.some((d) => bare.includes(d))) return true;
 	return words(command).slice(1).some((word) =>
-		[word, word.split("=").pop()!].some((c) => {
+		// A short option can carry its value (grep -f/path, -rfpath): each tail after the option letters may be a path.
+		[word, word.split("=").pop()!, ...(/^-[^-]/.test(word) ? [...word.slice(2)].map((_, i) => word.slice(2 + i)) : [])].some((c) => {
 			if (!c) return false;
 			if (/^~[^/]/.test(c)) return true; // ~user expands to a home the path check below cannot see
 			// The OS follows a symlink before `..` (link/../auth.json), while resolve() drops both: rated, not guessed.

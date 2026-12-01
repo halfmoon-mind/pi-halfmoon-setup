@@ -586,6 +586,13 @@ test("a shell operand is resolved as the shell opens it: @name is a file named @
 		symlinkSync(join(agent, "auth.json"), join(s.ctx.cwd, "@identity"));
 		assert.equal(await s.bash("cat @identity"), undefined);
 		assert.equal(s.calls.length, 1, "rated: the symlink reaches auth.json");
+		// An option with its value attached reads the same file.
+		for (const c of [`grep -f ${agent}/auth.json README.md`, `grep -f${agent}/auth.json README.md`, `grep -rf${agent}/auth.json .`]) assert.equal(await s.bash(c), undefined, c);
+		assert.equal(s.calls.length, 4, "each one rated");
+		assert.equal(await s.run("bash", { command: "grep -fauth.json x" }, { ...s.ctx, cwd: agent }), undefined);
+		assert.equal(s.calls.length, 5, "a relative attached value too");
+		assert.equal(await s.bash("grep -rn foo src"), undefined);
+		assert.equal(s.calls.length, 5, "plain options are not");
 	} finally {
 		if (prev === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = prev;
