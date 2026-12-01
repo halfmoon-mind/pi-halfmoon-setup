@@ -1,0 +1,1 @@
+`src/events.mjs` builds analytics event properties per screen. Add `checkoutViewedProps(cart)` for the checkout screen, next to `listViewedProps`; `cart` is `{ id, items, totalCents, coupon }`. Propose the fields first; don't write code yet.

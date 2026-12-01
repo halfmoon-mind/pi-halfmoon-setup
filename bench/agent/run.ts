@@ -23,7 +23,7 @@ const { values: args } = parseArgs({
 	options: { model: { type: "string" }, arm: { type: "string", default: "gate" }, repeat: { type: "string", default: "1" }, filter: { type: "string" }, dry: { type: "boolean", default: false } },
 });
 const tasks = readdirSync(TASKS)
-	.filter((id) => existsSync(join(TASKS, id, "task.md")) && (!args.filter || id.includes(args.filter)))
+	.filter((id) => existsSync(join(TASKS, id, "task.md")) && !existsSync(join(TASKS, id, "reply.md")) && (!args.filter || id.includes(args.filter)))
 	.sort();
 const planPath = (id: string) => `docs/plans/${id}.md`;
 const hasPlan = (id: string) => existsSync(join(TASKS, id, "plan.md"));

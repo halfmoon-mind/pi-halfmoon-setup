@@ -1,0 +1,1 @@
+`src/events.mjs` builds analytics event properties per screen. Add `reviewViewedProps(review)` for the review screen, next to `listViewedProps`; `review` is `{ id, rating, children }`. Propose the fields first; don't write code yet.

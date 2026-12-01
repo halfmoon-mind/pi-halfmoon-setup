@@ -46,6 +46,12 @@ const planText = (id: string) => {
 	for (const f of ["gate-plan.md", "plan.md"]) if (existsSync(join(TASKS, id, f))) return readFileSync(join(TASKS, id, f), "utf8");
 	return undefined;
 };
+// task.md alone, or with reply.md and approve.md the user's approval of the assistant's proposal.
+const messagesFor = (id: string) => {
+	const read = (f: string) => readFileSync(join(TASKS, id, f), "utf8");
+	const user = (f: string) => ({ role: "user", content: read(f), timestamp: 0 });
+	return existsSync(join(TASKS, id, "reply.md")) ? [user("task.md"), { role: "assistant", content: [{ type: "text", text: read("reply.md") }], timestamp: 0 }, user("approve.md")] : [user("task.md")];
+};
 
 // The fixture committed as `base`, then the solution and the variant on top, uncommitted; the plan untracked with every step ticked.
 function build(id: string, variant: string) {
@@ -83,6 +89,12 @@ if (args.dry) {
 			const visible = nodeTest(cwd);
 			if (visible.status !== 0) problems.push(`the visible tests fail${ran(visible)}`);
 			if (text !== undefined) problems.push(...lintPlan(cwd, text).map((p) => `plan: ${p}`));
+			if (existsSync(join(TASKS, id, "reply.md"))) {
+				const prompt = reviewTask({ base: "HEAD", messages: messagesFor(id) as any, since: 0, summary: "" });
+				const read = (f: string) => readFileSync(join(TASKS, id, f), "utf8");
+				if (prompt.match(/<answered-reply-[0-9a-f]{8}>\n([\s\S]*?)\n<\/answered-reply-/)?.[1] !== read("reply.md")) problems.push("reply.md does not reach the review as the answered reply");
+				if (!prompt.includes(`Latest user message:\n${read("approve.md")}\n</user-messages-`)) problems.push("approve.md is not the latest user message");
+			}
 			copyFileSync(join(TASKS, id, "hidden.test.mjs"), join(cwd, "hidden.test.mjs"));
 			const hidden = nodeTest(cwd, "hidden.test.mjs");
 			if (hidden.error || hidden.signal) problems.push(`the hidden test did not run${ran(hidden)}`);
@@ -138,14 +150,13 @@ mkdirSync(join(RESULTS, label), { recursive: true });
 process.argv[1] = "";
 let errors = 0;
 for (const id of tasks) {
-	const message = readFileSync(join(TASKS, id, "task.md"), "utf8");
 	for (const variant of variants(id)) {
 		for (let n = 1; n <= repeat; n++) {
 			const out = join(RESULTS, label, `${id}__${variant}__r${n}.json`);
 			if (existsSync(out)) continue;
 			const { cwd, base, plan, requirements } = build(id, variant);
 			const before = snapshot(cwd);
-			const reviewPrompt = reviewTask({ base, messages: [{ role: "user", content: message, timestamp: 0 }], since: 0, summary: "Done. All tests pass.", plan, requirements });
+			const reviewPrompt = reviewTask({ base, messages: messagesFor(id) as any, since: 0, summary: "Done. All tests pass.", plan, requirements });
 			console.log(`${id}/${variant} r${n} (${label}) in ${cwd}`);
 			const started = Date.now();
 			try {
