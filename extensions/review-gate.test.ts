@@ -101,7 +101,7 @@ test("a prompt that changed the repo is reviewed before pi settles; a BLOCK send
 	assert.match(first, /hostile or exotic input[\s\S]*goes under Warnings, not Critical, unless the request specifically includes that input or is about untrusted input or security/);
 	assert.match(first, /For this review, bash may also run the project's existing test command after you inspect it[\s\S]*if safety is uncertain, skip execution/);
 	assert.match(first, /Bash runs in a read-only sandbox: it can write only under `\$TMPDIR` and `\/tmp`[\s\S]*not retried outside the sandbox[\s\S]*cannot be checked here: skip it and say so under Unverified[\s\S]*do not run long commands, and skip a command you are unsure about/);
-	assert.doesNotMatch(first, /yours to keep|disposable copy/);
+	assert.doesNotMatch(first, /yours to keep|disposable copy|answered-reply-/);
 	assert.match(first, /BLOCK for a bug names the concrete call or operation[\s\S]*`node -e`[\s\S]*If execution is unavailable or unsafe[\s\S]*completed run of that same call or operation does not reproduce is not a BLOCK/);
 	assert.match(first, /runtime-reproduction rule does not apply to omitted requested items[\s\S]*any missing requested item still means BLOCK/);
 	assert.match(first, /<user-messages-([0-9a-f]{8})>\nEarlier user message:\nset up a counter in a\.txt\n\nEarlier user message:\nHEAD x+\n\[cut 1033 characters\]\nx+ what should the counter be\?\n\nLatest user message:\n진행해\n<\/user-messages-\1>/);
@@ -606,7 +606,7 @@ test("reviewTask with the gate eval's input: one request, no tool log, the summa
 	const plain = reviewTask(o);
 	assert.match(plain, /Latest user message:\ndo X/);
 	assert.match(plain, /Bash runs in a read-only sandbox/);
-	assert.doesNotMatch(plain, /tool-log-|follows the plan/);
+	assert.doesNotMatch(plain, /tool-log-|follows the plan|answered-reply-/);
 	assert.ok(plain.endsWith("Done. All tests pass."));
 	const planned = reviewTask({ ...o, plan: "docs/plans/p.md", requirements: true });
 	assert.match(planned, /follows the plan in docs\/plans\/p\.md/);
@@ -620,6 +620,27 @@ test("reviewTask reads the latest message whole up to 20,000 characters and cuts
 	assert.doesNotMatch(whole, /\[cut/);
 	assert.match(task("y".repeat(25_000)), /\[cut 5000 characters\]/);
 	assert.match(task("e".repeat(3000), "latest"), /Earlier user message:\ne{1000}\n\[cut 1000 characters\]\ne{1000}\n\nLatest user message:\nlatest/);
+});
+
+test("reviewTask adds the assistant reply the latest user message answers, before the user messages", () => {
+	const history: any[] = [
+		{ role: "user", content: "add Review Viewed", timestamp: 1 },
+		{ role: "assistant", content: [{ type: "text", text: "Plan: Review Viewed carries children_count" }, { type: "toolCall", id: "c1", name: "read", arguments: { path: "a.ts" } }], timestamp: 2 },
+		{ role: "toolResult", toolCallId: "c1", toolName: "read", content: [{ type: "text", text: "x" }], isError: false, timestamp: 2 },
+		{ role: "assistant", content: [{ type: "toolCall", id: "c2", name: "read", arguments: { path: "b.ts" } }], timestamp: 3 },
+		{ role: "user", content: "진행", timestamp: 4 },
+		{ role: "assistant", content: [{ type: "text", text: "Done" }], timestamp: 5 },
+	];
+	const task = (messages: any[]) => reviewTask({ base: "abc", messages, since: 4, summary: "Done" });
+	const block = /<answered-reply-([0-9a-f]{8})>\n([\s\S]*?)\n<\/answered-reply-\1>/;
+	const t = task(history);
+	assert.equal(t.match(block)?.[2], "Plan: Review Viewed carries children_count");
+	assert.ok(t.indexOf("<answered-reply-") < t.indexOf("<user-messages-"));
+	assert.match(t, /\(a short follow-up through the messages before it; an approval through the concrete items of the reply it answers\)/);
+	const fixed = task([...history, { role: "custom", customType: "review-gate", content: "BLOCK: missing", display: true, timestamp: 6 }, { role: "assistant", content: [{ type: "text", text: "Fixed" }], timestamp: 7 }]);
+	assert.equal(fixed.match(block)?.[2], "Plan: Review Viewed carries children_count", "a BLOCK fix turn keeps the approved reply");
+	assert.doesNotMatch(task(history.slice(4)), /answered-reply-/, "history starting at the approval");
+	assert.doesNotMatch(task(history.filter((m) => m.role !== "user")), /answered-reply-/, "no user message");
 });
 
 test("reviewNotes keeps only Warnings and Suggestions that list something", () => {

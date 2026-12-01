@@ -187,6 +187,8 @@ test("handoff refuses a malformed plan it has not accepted; under PI_EVAL=1 prin
 		assert.match(note, /no one is there to approve it/, "no run waits for a go-ahead no one gives");
 		assert.doesNotMatch(note, /wait for their go-ahead/);
 		assert.match(note, /## Assumptions[\s\S]*unchecked/, "PLAN_FIRST names the Assumptions endings");
+		assert.match(note, /every concrete detail[\s\S]*worker reads only the plan file/);
+		assert.match(note, /summary from the plan file as written/);
 		handlers.session_start({}, { mode: "print", cwd });
 		assert.ok(tools.handoff);
 		assert.equal(tools.handoff.executionMode, "sequential", "a write in the same batch lands before handoff reads the plan");
