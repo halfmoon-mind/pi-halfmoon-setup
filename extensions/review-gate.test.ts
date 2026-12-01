@@ -318,6 +318,7 @@ test("a queued message stops the running review, Esc stops it too, and the next 
 	const log = join(dir, "tasks.log");
 	const slow = join(dir, "slow");
 	const withNotes = join(dir, "notes");
+	const block = join(dir, "block");
 	process.argv[1] = join(dir, "pi.mjs");
 	writeFileSync(
 		process.argv[1],
@@ -325,7 +326,7 @@ test("a queued message stops the running review, Esc stops it too, and the next 
 		appendFileSync(${JSON.stringify(log)}, "task\\n---\\n");
 		const end = Date.now() + 120_000;
 		while (existsSync(${JSON.stringify(slow)}) && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
-		const text = "ALLOW: fine" + (existsSync(${JSON.stringify(withNotes)}) ? "\\n\\n## Suggestions\\n- a.txt:1 - name it" : "");
+		const text = existsSync(${JSON.stringify(block)}) ? "BLOCK: off by one" : "ALLOW: fine" + (existsSync(${JSON.stringify(withNotes)}) ? "\\n\\n## Suggestions\\n- a.txt:1 - name it" : "");
 		console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text }], stopReason: "stop" } }));`,
 	);
 	const reviewCount = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n---\n").length - 1 : 0);
@@ -358,11 +359,12 @@ test("a queued message stops the running review, Esc stops it too, and the next 
 		assert.equal(logged.length, 1);
 		assert.deepEqual(notices, ["review: fine"]);
 
-		// (a) A message queued while the reviewer runs stops it on the next poll, so pi delivers the message; the next settle reviews those changes.
+		// (a) A steer (Enter) queued while the reviewer runs stops it on the next poll, so pi delivers the message; the next settle reviews those changes.
 		writeFileSync(join(repo, "a.txt"), "3\n");
 		writeFileSync(slow, "");
 		const a = settle();
 		await until(() => reviewCount() === 2);
+		handlers.input({ type: "input", text: "next", source: "interactive", streamingBehavior: "steer" }, ctx);
 		pending = true;
 		let t = Date.now();
 		assert.equal(await a, undefined);
@@ -482,6 +484,84 @@ test("a queued message stops the running review, Esc stops it too, and the next 
 			rmSync(withNotes);
 			handlers.message_start({ message: { role: "user" } }, ctx);
 		}
+
+		// A follow-up (Tab) queued while the reviewer runs waits for it: the notes join the follow-up, in one model call.
+		sent.length = 0;
+		writeFileSync(join(repo, "a.txt"), "11\n");
+		writeFileSync(slow, "");
+		writeFileSync(withNotes, "");
+		const entriesBefore = logged.length;
+		const waited = settle();
+		await until(() => reviewCount() === 11);
+		steerInput("followUp");
+		pending = true;
+		await sleep(700);
+		assert.equal(statuses.review, "reviewing…", "a follow-up does not stop the review");
+		rmSync(slow);
+		assert.equal(await waited, undefined);
+		assert.equal(logged.length, entriesBefore + 1, "the review logged its verdict");
+		assert.equal(notices.at(-1), "review: fine");
+		assert.deepEqual(sent.map(([m, o]) => [m.customType, o]), [["review-notes", { deliverAs: "followUp" }]]);
+		assert.deepEqual((await modelCalls("followUp", sent)).map((c) => c.slice(-2).map((t) => t.slice(0, 30))), [["next", "The reviewer allowed the chang"]], "one model call, with the follow-up and then the comments");
+		pending = false;
+		handlers.message_start({ message: { role: "user" } }, ctx);
+
+		// Tab, then Enter: the steer stops the review on the next poll.
+		sent.length = 0;
+		const noticed = notices.length;
+		const entriesNow = logged.length;
+		writeFileSync(join(repo, "a.txt"), "12\n");
+		writeFileSync(slow, "");
+		const stopped = settle();
+		await until(() => reviewCount() === 12);
+		steerInput("followUp");
+		pending = true;
+		steerInput("steer");
+		t = Date.now();
+		assert.equal(await stopped, undefined);
+		assert.ok(Date.now() - t < 2000, "the settle returns within a poll");
+		assert.ok(existsSync(slow), "the review was stopped, not finished");
+		assert.equal(logged.length, entriesNow);
+		assert.equal(notices.length, noticed);
+		assert.deepEqual(sent, []);
+		pending = false;
+		rmSync(withNotes);
+		handlers.message_start({ message: { role: "user" } }, ctx);
+
+		// A BLOCK with a follow-up (Tab) waiting: the finding reaches the model first, and the follow-up in the next call.
+		writeFileSync(join(repo, "a.txt"), "13\n");
+		writeFileSync(block, "");
+		const blocked = settle();
+		await until(() => reviewCount() === 13);
+		steerInput("followUp");
+		pending = true;
+		await sleep(700);
+		rmSync(slow);
+		const found = await blocked;
+		assert.equal(found.continue, true);
+		assert.deepEqual(sent, []);
+		assert.deepEqual((await modelCalls("followUp", sent, found.entries)).map((c) => c.at(-1)!.slice(0, 30)), ["The reviewer found an issue to", "next"]);
+		pending = false;
+		rmSync(block);
+		handlers.message_start({ message: { role: "user" } }, ctx);
+
+		// Enter, taken back (Option+Up) and queued again with Tab within one poll: only the follow-up is queued, so the review finishes.
+		sent.length = 0;
+		writeFileSync(join(repo, "a.txt"), "14\n");
+		writeFileSync(slow, "");
+		const requeuedTab = settle();
+		await until(() => reviewCount() === 14);
+		steerInput("steer");
+		pending = true;
+		pending = false; // taken back before any poll
+		steerInput("followUp");
+		pending = true;
+		await sleep(700);
+		assert.equal(statuses.review, "reviewing…", "the requeued follow-up does not stop the review");
+		rmSync(slow);
+		assert.equal(await requeuedTab, undefined);
+		assert.equal(notices.at(-1), "review: fine");
+		pending = false;
 	} finally {
 		rmSync(slow, { force: true });
 		process.argv[1] = savedArgv1!;
@@ -489,12 +569,12 @@ test("a queued message stops the running review, Esc stops it too, and the next 
 });
 
 // pi's real Agent after a run: a user message queued as `behavior` and whatever the gate sent, then pi's continue(); the model's contexts, one per call.
-async function modelCalls(behavior: "steer" | "followUp", sent: any[][]) {
+async function modelCalls(behavior: "steer" | "followUp", sent: any[][], entries: any[] = []) {
 	const { Agent } = await import("@earendil-works/pi-agent-core");
 	const reply = (text: string): any => ({ role: "assistant", content: [{ type: "text", text }], api: "x", provider: "x", model: "x", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop", timestamp: Date.now() });
 	const calls: string[][] = [];
 	const agent = new Agent({
-		initialState: { model: { id: "x", provider: "x", api: "x" } as any, messages: [{ role: "user", content: "fix it", timestamp: 1 }, reply("fixed")] },
+		initialState: { model: { id: "x", provider: "x", api: "x" } as any, messages: [{ role: "user", content: "fix it", timestamp: 1 }, reply("fixed"), ...entries.map((e) => ({ role: "custom", ...e, timestamp: 3 }))] },
 		steeringMode: "all",
 		followUpMode: "all",
 		convertToLlm: (ms: any[]) => ms.map((m) => (m.role === "custom" ? { role: "user", content: m.content, timestamp: m.timestamp } : m)),
@@ -691,7 +771,7 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 		assert.equal(await settle(), undefined);
 		assert.deepEqual(calls, ["r-1", "r-3"], "a tick moved from step 2 to step 3, same count, no code change");
 
-		// A message queued during the checks stops them before the next command; the round is not counted or logged,
+		// A steer (Enter) queued during the checks stops them before the next command; the round is not counted or logged,
 		// and the next settle runs them all.
 		const rPlan = (two: string, three: string) =>
 			writeFileSync(join(repo, "docs/plans/r.md"), `- [x] 1. one - files: a.txt - check: \`r-1\`\n- [${two}] 2. two - files: a.txt - check: \`r-2\`\n- [${three}] 3. three - files: a.txt - check: \`r-3\`\n\n## Success criteria\n- \`r-crit\`\n`);
@@ -703,6 +783,7 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 		const reviewed = reviewCount();
 		const mock = seam.exec;
 		seam.exec = async (...args) => {
+			handlers.input({ type: "input", text: "next", source: "interactive", streamingBehavior: "steer" }, ctx);
 			pending = true;
 			return mock(...args);
 		};
@@ -767,6 +848,53 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 		assert.deepEqual(calls, ["r-3", "r-crit"]);
 		assert.equal(reviewCount(), reviewed + 3);
 
+		// Tab while a check runs waits: the command is held through a poll and not aborted, the round runs in full and is reviewed.
+		rPlan("x", " ");
+		handlers.before_agent_start({}, ctx); // r.md: steps 1 and 2 ticked
+		rPlan("x", "x");
+		change();
+		calls.length = 0;
+		const beforeTab = planChecks();
+		let held: boolean | undefined;
+		seam.exec = async (command, cwd, options) => {
+			if (held === undefined) {
+				handlers.input({ type: "input", text: "next", source: "interactive", streamingBehavior: "followUp" }, ctx);
+				pending = true;
+				await new Promise((r) => setTimeout(r, 700));
+				held = !!options.signal?.aborted;
+			}
+			return mock(command, cwd, options);
+		};
+		assert.equal(await settle(), undefined);
+		assert.equal(held, false, "a follow-up does not abort the running check");
+		assert.deepEqual(calls, ["r-3", "r-crit"]);
+		assert.equal(planChecks(), beforeTab + 1, "one plan-checks entry");
+		assert.equal(reviewCount(), reviewed + 4, "the review ran");
+		assert.equal(notices.at(-1), "review: fine");
+		seam.exec = mock;
+		pending = false;
+
+		// A failing check with a follow-up (Tab) waiting: the failure reaches the model first, and the follow-up in the next call.
+		rPlan("x", " ");
+		handlers.before_agent_start({}, ctx); // r.md: steps 1 and 2 ticked
+		rPlan("x", "x");
+		change();
+		outcomes["r-3"] = { out: "r-3 failed", code: 1 };
+		const reviewsBefore = reviewCount();
+		seam.exec = async (...args) => {
+			handlers.input({ type: "input", text: "next", source: "interactive", streamingBehavior: "followUp" }, ctx);
+			pending = true;
+			return mock(...args);
+		};
+		const failed = await settle();
+		assert.equal(failed.continue, true);
+		assert.equal(reviewCount(), reviewsBefore, "no review after a failing round");
+		assert.deepEqual(sent, []);
+		assert.deepEqual((await modelCalls("followUp", sent, failed.entries)).map((c) => c.at(-1)!.slice(0, 30)), ["The harness ran the checks of ", "next"]);
+		seam.exec = mock;
+		pending = false;
+		outcomes["r-3"] = { out: "ok", code: 0 };
+
 		// Esc during the checks stops them, on the first command and on the last: the round is not logged or reviewed,
 		// and the next settle reruns it. With a message queued, the Esc is consumed, as in the review.
 		for (const at of ["r-3", "r-crit"]) {
@@ -783,8 +911,9 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 			seam.exec = async (command, cwd, options) => {
 				if (command !== at) return mock(command, cwd, options);
 				calls.push(command);
+				if (at === "r-crit") handlers.input({ type: "input", text: "next", source: "interactive", streamingBehavior: "steer" }, ctx);
 				pending = at === "r-crit";
-				if (pending) await until(() => !!options.signal?.aborted); // the queued message alone stops the running check
+				if (pending) await until(() => !!options.signal?.aborted); // the queued steer alone stops the running check
 				consumed = esc!("\x1b");
 				aborted = options.signal?.aborted;
 				return { exitCode: null };

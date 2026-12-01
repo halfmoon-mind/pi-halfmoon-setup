@@ -426,11 +426,13 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// Enter during a run queues a steer, which pi delivers before any follow-up (Tab), so review notes join that queue.
-	// A steer taken back into the editor (Option+Up) leaves the queue empty, which clears this when the settle starts and in the review's poll.
-	// ponytail: taken back and queued again with Tab within one 500ms poll still counts as a steer.
+	// Only a steer stops the plan checks or the review; a follow-up waits for them.
+	// Option+Up takes both queues back into the editor, which leaves the queue empty and clears this when the settle starts and in the gate's polls.
+	// pi runs this hook before it queues the message, so a follow-up meeting an empty queue means any steer was taken back, even within one poll.
 	let steered = false;
-	pi.on("input", (event) => {
+	pi.on("input", (event, ctx) => {
 		if (event.streamingBehavior === "steer") steered = true;
+		else if (event.streamingBehavior === "followUp" && !ctx.hasPendingMessages()) steered = false;
 	});
 
 	// A typed message queued during a run arrives without before_agent_start; custom ones (a BLOCK finding, plan checks) don't reset, so a BLOCK loop still hits the cap.
@@ -446,6 +448,11 @@ export default function (pi: ExtensionAPI) {
 	pi.on("agent_before_settle", async (event, ctx) => {
 		if (!gated(ctx.mode) || event.outcome !== "completed" || !base || off() || ctx.hasPendingMessages()) return; // pi continues for the queued message, and the next settle reviews
 		steered = false; // nothing is queued now, so an earlier steer was delivered or taken back; one queued during the checks below stays
+		// A steer queued now stops the checks or the review; an empty queue clears a withdrawn one. A stale ctx throws to the caller.
+		const steerQueued = (queued = ctx.hasPendingMessages()) => {
+			if (!queued) steered = false;
+			return queued && steered;
+		};
 		const p = plan(ctx);
 		// A plan with steps left, or one this prompt ticked: a finished plan must not judge a later, unrelated request.
 		const same = p.path === startPath; // another plan than at the prompt's start has no baseline: all its ticks are new
@@ -485,11 +492,11 @@ export default function (pi: ExtensionAPI) {
 		} else if (commands.length) {
 			ctx.ui.setWidget("review", [ctx.ui.theme.fg("accent", "Running the plan's checks…")]);
 			// Esc stops the checks, with the review's listener: consumed only when a message is queued.
-			// A message queued meanwhile stops the running command too, so pi runs it without waiting for the check.
+			// A steer queued meanwhile stops the running command too, so pi runs it without waiting for the check; a follow-up waits.
 			const stop = new AbortController();
 			const poll = setInterval(() => {
 				try {
-					if (ctx.hasPendingMessages()) stop.abort();
+					if (steerQueued()) stop.abort();
 				} catch {
 					stop.abort(); // a stale ctx
 				}
@@ -503,7 +510,7 @@ export default function (pi: ExtensionAPI) {
 			try {
 				// ponytail: checks that already passed re-run each round; skip them if rounds get slow.
 				for (const c of commands) {
-					if (ctx.hasPendingMessages() || stop.signal.aborted) break;
+					if (steerQueued() || stop.signal.aborted) break;
 					results.push(await runCheck(c, root, stop.signal));
 				}
 			} finally {
@@ -511,8 +518,8 @@ export default function (pi: ExtensionAPI) {
 				unsubscribe();
 				ctx.ui.setWidget("review", undefined);
 			}
-			// A message queued during the last check goes first too: the round reruns at the next settle.
-			if (results.length < commands.length || stop.signal.aborted || ctx.hasPendingMessages()) {
+			// A steer queued during the last check goes first too: the round reruns at the next settle.
+			if (results.length < commands.length || stop.signal.aborted || steerQueued()) {
 				if (stop.signal.aborted && !ctx.hasPendingMessages()) cut = { path: p.path, steps: ticked.map((s) => s.n), base, root: startRoot };
 				rollBack();
 				return;
@@ -574,8 +581,8 @@ export default function (pi: ExtensionAPI) {
 		let failure = "";
 		let result: Awaited<ReturnType<typeof runSingleAgent>> | undefined;
 		let v: Verdict | undefined;
-		// A queued message (on the next poll) or Esc stops the review and its verdict extraction, so pi runs the message
-		// and the next settle reviews the same changes; a stale ctx throws, which stops it too.
+		// A queued steer (on the next poll) or Esc stops the review and its verdict extraction, so pi runs the message
+		// and the next settle reviews the same changes; a follow-up waits for the review. A stale ctx throws, which stops it too.
 		const pending = new AbortController();
 		// With a message queued, the listener swallows Esc, since pi's own would move the message back into the editor
 		// and abort the session; pi then delivers it. With none, pi's Esc runs too and pi does not continue.
@@ -587,9 +594,7 @@ export default function (pi: ExtensionAPI) {
 		const poll = setInterval(() => {
 			try {
 				const s = Math.floor((Date.now() - reviewStart) / 1000);
-				const queued = ctx.hasPendingMessages();
-				if (queued) pending.abort();
-				if (!queued) steered = false;
+				if (steerQueued()) pending.abort();
 				if (s !== shown && !pending.signal.aborted) showReview(s);
 			} catch {
 				pending.abort();
@@ -707,7 +712,7 @@ export default function (pi: ExtensionAPI) {
 			if (!notes) return;
 			// The comments send the model back for a read-only triage; an unchanged repository and plan ticks mean the next settle does not review again.
 			const content = `The reviewer allowed the changes (${v.reason}) with these non-blocking comments. ${TRIAGE}\n\n${notes}`;
-			// A message queued after the review's last poll: an entry here would end the context, so pi would run a turn on the
+			// A follow-up (Tab) queued at any point during the review, or a steer queued after its last poll: an entry here would end the context, so pi would run a turn on the
 			// comments alone before it; in that message's queue they go with it (steeringMode and followUpMode "all", as setup.sh sets).
 			if (ctx.hasPendingMessages()) {
 				pi.sendMessage({ customType: "review-notes", content, display: true }, { deliverAs: steered ? "steer" : "followUp" });
