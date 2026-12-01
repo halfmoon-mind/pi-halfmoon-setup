@@ -180,6 +180,7 @@ test("a prompt that changed the repo is reviewed before pi settles; a BLOCK send
 	assert.equal(await settle(), undefined);
 	assert.equal(reviewCount(), 6);
 	assert.match(notices.at(-1)!, /latest changes went unreviewed/);
+	assert.equal(statuses.review, "unreviewed");
 
 	// A plan with steps left judges a resumed prompt that ticks nothing.
 	handlers.before_agent_start({}, ctx);
@@ -419,12 +420,15 @@ test("a queued message stops the running review, Esc stops it too, and the next 
 
 		// Custom and assistant messages keep the budget; a delivered user message resets it.
 		handlers.message_start({ message: { role: "custom" } }, ctx);
+		assert.equal(statuses.review, "unreviewed", "a custom message keeps the footer");
 		handlers.message_start({ message: { role: "assistant" } }, ctx);
+		assert.equal(statuses.review, "unreviewed", "an assistant message keeps the footer");
 		writeFileSync(join(repo, "a.txt"), "6\n");
 		assert.equal(await settle(), undefined);
 		assert.match(notices.at(-1)!, /used its 3 reviews/);
 		assert.equal(reviewCount(), 6);
 		handlers.message_start({ message: { role: "user" } }, ctx);
+		assert.equal(statuses.review, undefined, "a delivered user message clears the footer");
 		writeFileSync(join(repo, "a.txt"), "7\n");
 		assert.equal(await settle(), undefined);
 		assert.equal(reviewCount(), 7);

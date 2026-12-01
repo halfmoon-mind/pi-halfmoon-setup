@@ -434,8 +434,9 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// A typed message queued during a run arrives without before_agent_start; custom ones (a BLOCK finding, plan checks) don't reset, so a BLOCK loop still hits the cap.
-	pi.on("message_start", (event) => {
+	pi.on("message_start", (event, ctx) => {
 		if (event.message.role === "user") {
+			showSwitch(ctx); // clears an `unreviewed` from the last message, as before_agent_start does
 			reviews = 0;
 			checkRounds = 0;
 			steered = false;
@@ -532,6 +533,7 @@ export default function (pi: ExtensionAPI) {
 		}
 
 		if (reviews >= MAX_REVIEWS) {
+			ctx.ui.setStatus("review", ctx.ui.theme.fg("warning", "unreviewed"));
 			ctx.ui.notify(`review gate: this prompt used its ${MAX_REVIEWS} reviews, so its latest changes went unreviewed`, "warning");
 			return;
 		}
