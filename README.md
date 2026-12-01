@@ -184,6 +184,7 @@ When classification fails, it uses `complex` on Opus. See [docs/routing.md](docs
 | `reviewer` | `openai/gpt-6.2-sol:high` | Reviews code quality and security with a different model family |
 
 - Claude model names are partial names that pi resolves. Set roles and models in [`agents/`](agents/).
+- If [pi-web-access](https://www.npmjs.com/package/pi-web-access) is installed (`pi install npm:pi-web-access`), `scout`, `planner` and `plan-reviewer` can use its `web_search`, `fetch_content` and `get_search_content` tools; without it the names are ignored. `reviewer`, which the review gate also runs, does not get them: they send requests from the pi process outside the OS sandbox, so prompt injection in reviewed code could send data to hosts the read-only sandbox blocks.
 - The `subagent` tool lists agents with their `description`, so the main model can delegate on its own (e.g. a logic-heavy subtask to `deep-worker`). Run `/reload` after adding an agent.
 
 **Agent scope:**

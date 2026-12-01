@@ -1,7 +1,7 @@
 ---
 name: planner
 description: Creates implementation plans from context and requirements
-tools: read, grep, find, ls
+tools: read, grep, find, ls, web_search, fetch_content, get_search_content
 model: pi-claude-cli/claude-opus:high
 ---
 

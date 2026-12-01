@@ -184,6 +184,7 @@ bash는 OS 샌드박스 안에서 실행되어 프로젝트와 임시 디렉터�
 | `reviewer` | `openai/gpt-6.2-sol:high` | 다른 모델 계열로 코드 품질과 보안 리뷰 |
 
 - Claude 모델명은 pi가 해석하는 부분 이름입니다. 역할과 모델은 [`agents/`](agents/)의 Markdown 파일에서 설정합니다.
+- [pi-web-access](https://www.npmjs.com/package/pi-web-access)가 설치되어 있으면(`pi install npm:pi-web-access`) `scout`, `planner`, `plan-reviewer`가 그 `web_search`, `fetch_content`, `get_search_content` 도구를 씁니다. 설치되어 있지 않으면 이 이름들은 무시됩니다. 리뷰 게이트도 쓰는 `reviewer`에는 주지 않습니다. 이 도구들은 OS 샌드박스 밖인 pi 프로세스에서 요청을 보내므로, 리뷰하는 코드의 프롬프트 인젝션이 읽기 전용 샌드박스가 막는 호스트로 데이터를 보낼 수 있기 때문입니다.
 - `subagent` 도구가 에이전트 목록과 `description`을 모델에 보여 주므로, 메인 모델이 스스로 위임할 수 있습니다(예: 논리 중심 하위 작업을 `deep-worker`에). 에이전트를 추가한 뒤에는 `/reload`를 실행하세요.
 
 **에이전트 범위:**

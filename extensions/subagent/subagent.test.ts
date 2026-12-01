@@ -104,8 +104,8 @@ test("a chain runs each agent on its own model and hands the previous step's out
 	assert.deepEqual(
 		calls.map(({ args }) => [flag(args, "--model"), flag(args, "--tools"), args.at(-1)]),
 		[
-			["pi-claude-cli/claude-haiku:high", "read,grep,find,ls,bash", "Task: find the router"],
-			["pi-claude-cli/claude-opus:high", "read,grep,find,ls", "Task: plan from answer to Task: find the router"],
+			["pi-claude-cli/claude-haiku:high", "read,grep,find,ls,bash,web_search,fetch_content,get_search_content", "Task: find the router"],
+			["pi-claude-cli/claude-opus:high", "read,grep,find,ls,web_search,fetch_content,get_search_content", "Task: plan from answer to Task: find the router"],
 		],
 	);
 	assert.match(calls[0].prompt, /You are a scout/);

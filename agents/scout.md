@@ -1,7 +1,7 @@
 ---
 name: scout
 description: Fast codebase recon that returns compressed context for handoff to other agents
-tools: read, grep, find, ls, bash
+tools: read, grep, find, ls, bash, web_search, fetch_content, get_search_content
 model: pi-claude-cli/claude-haiku:high
 ---
 
