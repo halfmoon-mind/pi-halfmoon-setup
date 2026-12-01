@@ -53,6 +53,9 @@ test("a suggestion is a plain line of at most 200 characters from structured_out
 	assert.equal(parseSuggestion(out(42)), undefined);
 	assert.equal(parseSuggestion("oops"), undefined);
 	assert.equal(parseSuggestion("null"), undefined);
+	// Submitted, these would run a shell command or a pi command instead of sending a message.
+	for (const command of ["!printf review", "  !!ls", "/export out.html"]) assert.equal(parseSuggestion(out(command)), undefined, command);
+	assert.equal(parseSuggestion(out("run !ls or /help")), "run !ls or /help");
 });
 
 // The editor's empty row: left padding, the focused marker, the fake cursor, then spaces through the right padding.
@@ -210,6 +213,16 @@ test("typing hides the ghost, clearing the editor shows it again, and submitting
 	const renders = s.renders();
 	s.handlers.input({ type: "input", text: "x", source: "interactive" });
 	assert.equal(s.renders(), renders + 1);
+	assert.equal(s.ghost(), false);
+	s.editor.handleInput("\t");
+	assert.equal(s.editor.getText(), "");
+});
+
+test("moving to another branch with /tree drops the suggestion", async () => {
+	const s = setup({ suggestion: SUGGESTION });
+	s.settle();
+	await until(() => s.ghost());
+	s.handlers.session_tree({ type: "session_tree", newLeafId: "b", oldLeafId: "a" });
 	assert.equal(s.ghost(), false);
 	s.editor.handleInput("\t");
 	assert.equal(s.editor.getText(), "");

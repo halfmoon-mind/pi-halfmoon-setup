@@ -62,7 +62,8 @@ export function parseSuggestion(stdout: string): string | undefined {
 		if (typeof suggestion !== "string") return undefined;
 		// It is drawn into the terminal as is, so no escape sequence or control character may survive.
 		const clean = replaceControlCharacters(stripTerminalSequences(suggestion)).replace(/\s+/g, " ").trim();
-		return clean.length > 200 ? undefined : clean;
+		// pi runs a submitted `!…` as a shell command and `/…` as a command; a suggested reply must stay a chat message.
+		return clean.length > 200 || /^[!/]/.test(clean) ? undefined : clean;
 	} catch {
 		return undefined;
 	}
@@ -155,6 +156,8 @@ export default function (pi: ExtensionAPI) {
 	pi.on("before_agent_start", () => drop());
 	pi.on("agent_start", () => drop());
 	pi.on("session_shutdown", () => drop());
+	// A suggestion answers the branch it was made for.
+	pi.on("session_tree", () => drop());
 	// pi does not continue an aborted run for its queue; in the TUI, ctx.abort() moves the queue into the editor, like pi's Esc.
 	// The run is no longer active at agent_settled, so the abort does not carry into the next run.
 	pi.on("agent_settled", (event, ctx) => {
