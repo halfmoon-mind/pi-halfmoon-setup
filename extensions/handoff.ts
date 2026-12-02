@@ -14,7 +14,7 @@ import { dirname, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { gated, lintPlan } from "./checks.ts";
+import { gated, lintPlan, parsePlan } from "./checks.ts";
 import { KICKOFF_START, kickoff, PARALLEL, PLAN_BODY } from "./handoff-kickoff.ts";
 
 export const FULL_PERCENT = 50;
@@ -115,7 +115,7 @@ export const PLAN_FIRST = [
 	"- A quick fix is one change you can state in one sentence with no design choice: a typo, a one-line bug, a rename, a small isolated addition. Build it directly.",
 	"- Any other code change gets a plan before you edit code, even when it fits in one or two files: several requirements, a data or file format change, a migration, or a choice between designs. Read the code (the scout subagent for wide searches; scouts on separate areas run at once in one parallel subagent call), look up outside APIs or docs with web search if you have it, run the planner then plan-reviewer agents on what you found (the subagent tool; find it with tool_search if it is not listed), and write the reviewed plan to docs/plans/<short-name>.md, keeping in its step lines every concrete detail the planner and plan-reviewer drafts name (fields, mappings, cases, values; the reviewer's corrections win), since the worker reads only the plan file: each checkbox step line ends with ``- files: a.ts, b.ts (new) - check: `<command>` ``, and `## Success criteria` has one `` - `<command>` `` line per command. Its `## Assumptions` lines end ` — checked: <file:line>`, ` — agreed: <who, date>` (the user accepted what the code cannot show) or ` — unchecked: <why>`, and handoff refuses an unchecked one.",
 	"- When the request rests on documents (a PRD, an API or server spec, Notion or Figma pages), read them yourself and give the plan `## Sources` (one `- <path or URL>` line each) and `## Requirements` before `## Plan`: one `- R1. \"<quote>\" — src: <where> - step: N` line per requirement, quoted, not summarised, ending ` - out: <reason, who agreed>` instead when it is left out. Each error code, allowed format, response field, expiry or retry rule, and Figma icon or button placement is its own line. A Figma value that looks like a component default (its layer still named with the component's placeholder text) is `out: unconfirmed`: ask the user and replace it with a step or `out: <their answer>`, since handoff refuses an unconfirmed requirement. Give the planner each source's path, or for one it cannot open (a URL) its text as you read it, never your summary. If a source cannot be read, tell the user before planning instead of leaving that part for later.",
-	"- If the plan touches three or more files, or changes a stored data format or a public interface, show the user a short summary and wait for their go-ahead. Otherwise go straight on. Write that summary from the plan file as written.",
+	"- If the plan touches three or more files, handoff asks the user to approve it in a dialog (skipped under PI_EVAL=1), so call it without waiting; if the user declines, ask what to change and end your turn. If it changes a stored data format or a public interface with fewer files, show the user a short summary and wait for their go-ahead. Otherwise go straight on. Write that summary from the plan file as written.",
 	"- Then call the handoff tool with the plan file; it decides whether the build moves to a new session, and you follow what it returns.",
 	"- While building from a plan, tick each step ([x]) in the plan file once its check passes, call handoff between steps, and do not finish until every success criteria command passes; show their output.",
 ].join("\n");
@@ -153,15 +153,34 @@ export default function (pi: ExtensionAPI) {
 					Type.Boolean({ description: "true when this session is messy: many failed attempts, abandoned approaches, or course corrections from the user" }),
 				),
 			}),
-			async execute(_id, params, _signal, _onUpdate, ctx: ExtensionContext) {
+			async execute(_id, params, signal, _onUpdate, ctx: ExtensionContext) {
 				const path = params.plan.replace(/^@/, "");
 				if (!existsSync(resolve(ctx.cwd, path))) throw new Error(`no plan file at ${path}; write the plan there first`);
 				const branch = ctx.sessionManager.getBranch() as Entry[];
 				if (!reviewed(branch, path)) throw new Error(`${path} was not reviewed: run the plan-reviewer subagent on it, write the reviewed plan to ${path}, then call handoff again`);
 				// A plan this session already accepted, or one /handoff opened, is exempt.
 				if (!accepted(branch, path)) {
-					const problems = lintPlan(ctx.cwd, readFileSync(resolve(ctx.cwd, path), "utf8"));
+					const text = readFileSync(resolve(ctx.cwd, path), "utf8");
+					const problems = lintPlan(ctx.cwd, text);
 					if (problems.length) throw new Error(`${path} is not in the plan format:\n- ${problems.join("\n- ")}\nFix the plan file and call handoff again`);
+					// A new plan touching three or more files needs the user's Yes; No, dismissing or aborting resolve to false.
+					const files = [...new Set(parsePlan(text).steps.flatMap((s) => s.files.map((f) => f.replace(/ \(new\)$/, ""))))];
+					if (files.length >= 3 && process.env.PI_EVAL !== "1") {
+						if (!ctx.hasUI) throw new Error(`${path} touches ${files.length} files and needs the user's approval, but this session has no UI to ask; do not build it`);
+						const lines = text.split("\n");
+						const body = [
+							lines.find((l) => l.startsWith("# ")),
+							lines
+								.filter((l) => /^\s*[-*] \[[ xX]\] \d+\. /.test(l))
+								.map((l) => l.replace(/ - (files|check): .*$/, "").trim())
+								.join("\n"),
+							`Files: ${files.join(", ")}`,
+						]
+							.filter((p) => p !== undefined)
+							.join("\n\n");
+						const ok = await ctx.ui.confirm(`Build this plan? (${files.length} files)`, body, { signal });
+						if (!ok) throw new Error(`The user declined the plan in ${path}: ask the user what to change, then end your turn; do not build it`);
+					}
 				}
 				pi.appendEntry(PLAN_ENTRY, { path });
 

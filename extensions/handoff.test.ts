@@ -174,6 +174,7 @@ test("handoff refuses a malformed plan it has not accepted; under PI_EVAL=1 prin
 	const plans = () => branch.filter((e) => e.customType === "handoff-plan").map((e) => e.data.path);
 	try {
 		delete process.env.PI_EVAL;
+		assert.match(ask("tui", "add a theme option").message.content, /handoff asks the user to approve it in a dialog[\s\S]*fewer files, show the user a short summary and wait for their go-ahead/);
 		assert.equal(ask("print", "add a theme option"), undefined, "print mode is not gated outside the eval");
 		handlers.session_start({}, { mode: "print", cwd });
 		assert.equal(tools.handoff, undefined);
@@ -216,6 +217,79 @@ test("handoff refuses a malformed plan it has not accepted; under PI_EVAL=1 prin
 		assert.match(stay.content[0].text, /^Continue in this session \(context 90%/);
 		handlers.agent_settled({ aborted: false });
 		assert.deepEqual(sent, [], "no queued /handoff");
+	} finally {
+		if (saved === undefined) delete process.env.PI_EVAL;
+		else process.env.PI_EVAL = saved;
+	}
+});
+
+test("handoff asks the user to approve a new plan touching three or more files", async () => {
+	const saved = process.env.PI_EVAL;
+	const cwd = mkdtempSync(join(tmpdir(), "handoff-approve-"));
+	mkdirSync(join(cwd, "docs/plans"), { recursive: true });
+	writeFileSync(join(cwd, "a.ts"), "");
+	writeFileSync(join(cwd, "docs/plans/three.md"), "# Theme option\n\n- [ ] 1. add type - files: a.ts (new), b.ts (new) - check: `true`\n- [ ] 2. wire it - files: b.ts (new), c.ts (new) - check: `true`\n\n## Success criteria\n- `true`\n");
+	writeFileSync(join(cwd, "docs/plans/two.md"), "# Two files\n\n- [ ] 1. add type - files: a.ts, b.ts (new) - check: `true`\n- [ ] 2. wire it - files: a.ts (new) - check: `true`\n\n## Success criteria\n- `true`\n");
+	const handlers: Record<string, any> = {};
+	const tools: Record<string, any> = {};
+	const reviewer = { type: "message", message: { role: "toolResult", toolName: "subagent", isError: false, details: { results: [{ agent: "plan-reviewer", exitCode: 0, stopReason: "stop" }] } } };
+	let branch: any[] = [reviewer];
+	const pi = {
+		on: (event: string, handler: any) => (handlers[event] = handler),
+		registerCommand: () => {},
+		registerTool: (def: any) => (tools[def.name] = def),
+		appendEntry: (customType: string, data: any) => branch.push({ type: "custom", customType, data }),
+		sendUserMessage: () => {},
+	};
+	handoff(pi as any);
+	const plans = () => branch.filter((e) => e.customType === "handoff-plan").map((e) => e.data.path);
+	const fresh = () => (branch = [reviewer]);
+	const calls: any[][] = [];
+	let answer = true;
+	const ui = { confirm: async (...args: any[]) => (calls.push(args), await Promise.resolve(), answer) };
+	const ctx = (hasUI: boolean) => ({ cwd, hasUI, ui, sessionManager: { getBranch: () => branch }, getContextUsage: () => ({ percent: 10 }) });
+	const run = (plan: string, hasUI: boolean, signal?: AbortSignal) => tools.handoff.execute("1", { plan }, signal, undefined, ctx(hasUI));
+	try {
+		delete process.env.PI_EVAL;
+		handlers.session_start({}, { mode: "tui", cwd });
+
+		const signal = new AbortController().signal;
+		assert.match((await run("docs/plans/three.md", true, signal)).content[0].text, /Continue in this session/);
+		assert.deepEqual(plans(), ["docs/plans/three.md"]);
+		assert.equal(calls.length, 1);
+		const [title, body, opts] = calls[0]!;
+		assert.equal(title, "Build this plan? (3 files)");
+		assert.equal(opts.signal, signal);
+		assert.match(body, /Theme option/);
+		assert.match(body, /1\. add type/);
+		assert.match(body, /2\. wire it/);
+		assert.match(body, /Files: a\.ts, b\.ts, c\.ts/);
+		assert.ok(!body.includes(" - check:") && !body.includes(" - files:"), body);
+
+		await run("docs/plans/three.md", true);
+		assert.equal(calls.length, 1, "an accepted plan is not asked again");
+
+		fresh();
+		answer = false;
+		await assert.rejects(run("docs/plans/three.md", true), /declined[\s\S]*ask the user what to change/);
+		assert.deepEqual(plans(), []);
+
+		fresh();
+		await assert.rejects(run("docs/plans/three.md", false), /no UI/);
+		assert.equal(calls.length, 2);
+		assert.deepEqual(plans(), []);
+
+		fresh();
+		process.env.PI_EVAL = "1";
+		await run("docs/plans/three.md", false);
+		assert.deepEqual(plans(), ["docs/plans/three.md"], "the eval skips approval");
+		assert.equal(calls.length, 2);
+
+		fresh();
+		delete process.env.PI_EVAL;
+		await run("docs/plans/two.md", true);
+		assert.deepEqual(plans(), ["docs/plans/two.md"], "two distinct files need no approval");
+		assert.equal(calls.length, 2);
 	} finally {
 		if (saved === undefined) delete process.env.PI_EVAL;
 		else process.env.PI_EVAL = saved;
