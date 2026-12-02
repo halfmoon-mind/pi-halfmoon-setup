@@ -181,7 +181,7 @@ When classification fails, it uses `complex` on Opus. See [docs/routing.md](docs
 | `worker` | `pi-claude-cli/claude-opus:high` | Implements the assigned task |
 | `deep-worker` | `openai/gpt-6.2-sol:medium` | Delivers one logic-heavy goal that tests can settle, or replies `ESCALATE` (oh-my-openagent's deep-low lane) |
 | `reviewer` | `openai/gpt-6.2-sol:high` | Reviews code quality and security with a different model family |
-| `writer` | `agy/gemini-4-neon-high` | Writes and edits documents with Gemini through the Antigravity CLI |
+| `writer` | `agy/gemini-4-neon-high` | Drafts and edits documents and copy (listings, intros, cover letters) with Gemini through the Antigravity CLI; a draft for the chat comes back in its reply, without a file |
 | `doc-reviewer` | `agy/gemini-4-neon-high` | Reviews documents for contradictions, inconsistencies and improvements with Gemini; read-only |
 
 - Claude model names are partial names that pi resolves. Set roles and models in [`agents/`](agents/).
