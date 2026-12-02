@@ -5,7 +5,8 @@
  *   CH89% $1.234 ━━──────── 14%/200k (auto)                 complex → claude-opus-5-5 • medium
  *
  * Extension statuses go on the right of the first line, except router.ts's "router" status (the
- * session's tier), which leads the model it routed to. Under a virtual model the thinking level is
+ * session's tier), which leads the model it routed to, and timing.ts's "time" status (the running
+ * prompt's timer), which follows the context bar. Under a virtual model the thinking level is
  * the one the latest response used, shown once. `*` marks uncommitted changes. The cost is what the
  * session, its subagents included, would cost at API prices, subscriptions or not.
  *
@@ -194,7 +195,7 @@ function render(ctx: ExtensionContext, theme: Theme, footerData: ReadonlyFooterD
 	const statuses = footerData.getExtensionStatuses();
 	// Each colored on its own, so a status can color itself.
 	const others = [...statuses]
-		.filter(([key]) => key !== "router")
+		.filter(([key]) => key !== "router" && key !== "time")
 		.sort(([a], [b]) => a.localeCompare(b))
 		.map(([, text]) => theme.fg("muted", text.replace(/\s+/g, " ").trim()))
 		.join(theme.fg("muted", " · "));
@@ -205,7 +206,10 @@ function render(ctx: ExtensionContext, theme: Theme, footerData: ReadonlyFooterD
 	if (latest?.usage.cacheRead && prompt) usage.push(`CH${Math.round((latest.usage.cacheRead / prompt) * 100)}%`);
 	if (stats.cost) usage.push(`$${stats.cost.toFixed(3)}`);
 	const bar = contextBar(theme, stats.context, stats.autoCompact);
-	const left = usage.length ? `${theme.fg("dim", usage.join(" "))}${bar && ` ${bar}`}` : bar;
+	let left = usage.length ? `${theme.fg("dim", usage.join(" "))}${bar && ` ${bar}`}` : bar;
+	// timing.ts's prompt timer goes here, not with the statuses above, so line 1 stays short while a prompt runs.
+	const time = statuses.get("time");
+	if (time) left += `${left && " "}${theme.fg("muted", time.replace(/\s+/g, " ").trim())}`;
 
 	// The tier is colored on its own: a reset inside an outer dim would undim the rest.
 	const model = ctx.model;

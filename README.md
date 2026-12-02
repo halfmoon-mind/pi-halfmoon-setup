@@ -142,7 +142,7 @@ See [docs/workflow.md](docs/workflow.md) for details.
 
 ### Prompt timing
 
-The footer ticks the elapsed time while a prompt runs, and one line after it gives the total, the agent time, and the slowest tools. While a bash command runs, the footer shows how long it usually takes, and a run past twice that tells the model.
+The footer's second line ticks the elapsed time after the context bar while a prompt runs, and one line after it gives the total, the agent time, and the slowest tools. While a bash command runs, the footer shows how long it usually takes, and a run past twice that tells the model.
 
 Durations live in `~/.pi/agent/bash-times.json`, which stores only a hash of the directory and command, the executable's name, and the last 10 times — no paths or arguments.
 

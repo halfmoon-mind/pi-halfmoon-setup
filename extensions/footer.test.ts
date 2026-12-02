@@ -66,6 +66,14 @@ test("a physical model shows by itself, and a narrow footer cuts the model befor
 	assert.deepEqual([...lines], ["~/projects/app (main) • fix...", "━━━━━━━━── 80%/100k | gpt-6.1-s"]);
 });
 
+test("the prompt timer follows the context bar on the second line, not the statuses on the first", () => {
+	const lines = renderFooter({ provider: "openai", id: "gpt-6.1-sol" }, [], { review: "review off", time: "⏱ 42s · agent 30s · bash 12s" });
+	assert.deepEqual([...lines], [
+		"~/projects/app (main) • fix login • 01a0f648-fd8f | review off",
+		"━━━━━━━━── 80%/100k (auto) ⏱ 42s · agent 30s · bash 12s | gpt-6.1-sol",
+	]);
+});
+
 test("uncommitted changes mark the branch", async () => {
 	const repo = mkdtempSync(join(tmpdir(), "footer-git-"));
 	execFileSync("git", ["init", "-q"], { cwd: repo });

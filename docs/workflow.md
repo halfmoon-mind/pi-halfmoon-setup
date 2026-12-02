@@ -32,7 +32,7 @@ Like the Codex plugin's stop-time review in Claude Code: when a prompt's run cha
 
 ## Timing
 
-While a prompt runs, the footer shows `⏱ 42s · agent 30s · bash 12s`, updated every second: the total so far, the agent time so far, and the top-level tool that has been running longest, while one runs. After the prompt settles, one dim line in the chat sums it up:
+While a prompt runs, the footer's second line shows `⏱ 42s · agent 30s · bash 12s` after the context bar, updated every second: the total so far, the agent time so far, and the top-level tool that has been running longest, while one runs. After the prompt settles, one dim line in the chat sums it up:
 
 ```text
 ⏱ total 1m 23s · agent 58s · bash 41s ×12, subagent 30s ×2, read 2.0s ×5
