@@ -7,6 +7,8 @@ import { after, test } from "node:test";
 import { kickoff, PLAN_BODY } from "./handoff-kickoff.ts";
 import mode, { context, gate, getMode, PLAN_RULE, rate, rateCheck, readOnly, seam, verdict, words } from "./mode.ts";
 
+seam.retryDelaysMs = [0, 0];
+
 const user = (content: unknown) => ({ type: "message", message: { role: "user", content } });
 const assistant = (...content: unknown[]) => ({ type: "message", message: { role: "assistant", content } });
 const toolCall = (i: number) => ({ type: "toolCall", id: `t${i}`, name: "bash", arguments: { command: `cmd ${i}` } });
@@ -96,6 +98,89 @@ test("the default classifier asks openai/gpt-6.1-terra once, and any failure is 
 	ended.abort();
 	assert.ok(reg.requests.at(-1).options.signal.aborted);
 	assert.notEqual(reg.requests.at(-1).options.sessionId, reg.requests.at(-2).options.sessionId);
+});
+
+test("an overloaded classifier is retried twice on terra, then asked once on gpt-6-luna; other failures are not retried", async () => {
+	const terra = { provider: "openai", id: "gpt-6.1-terra" };
+	const luna = { provider: "openai", id: "gpt-6-luna" };
+	const reg = { luna: true, lunaAuth: true, replies: [] as (() => Promise<any>)[], requests: [] as any[] };
+	const modelRegistry = {
+		find: (p: string, id: string) => (p !== "openai" ? undefined : id === "gpt-6.1-terra" ? terra : id === "gpt-6-luna" && reg.luna ? luna : undefined),
+		hasConfiguredAuth: (m: unknown) => m === terra || (m === luna && reg.lunaAuth),
+		complete: async (m: any, context: any, options: any) => {
+			reg.requests.push({ m, context, options });
+			const next = reg.replies.shift();
+			if (!next) throw new Error("unexpected request");
+			return next();
+		},
+	};
+	const ctx = session([], { modelRegistry });
+	const input = { tool: "bash", command: "make", cwd: "/p", mode: "auto", user: ["build it"], plan: "", calls: [], delegated: false };
+	const OVER = "Our servers are currently overloaded. Please try again later.";
+	const err = (errorMessage: string) => async () => ({ role: "assistant", stopReason: "error", content: [], errorMessage });
+	const low = (reason: string) => async () => ({ role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "1", name: "verdict", arguments: { risk: "low", reason } }] });
+	const run = async (replies: (() => Promise<any>)[], signal?: AbortSignal) => {
+		reg.requests = [];
+		reg.replies = replies;
+		const v = await rate(() => seam.judge(input, ctx, signal));
+		assert.equal(reg.replies.length, 0, "every reply used");
+		return { v, ids: reg.requests.map((r) => r.m.id) };
+	};
+	const same = () => {
+		const [first, ...rest] = reg.requests;
+		for (const r of rest) {
+			assert.equal(r.context, first.context);
+			assert.equal(r.options.signal, first.options.signal);
+			assert.equal(r.options.reasoningEffort, "low");
+			assert.equal(r.options.cacheRetention, "none");
+			assert.equal(r.options.maxRetries, 1);
+		}
+	};
+	// (1) one overload, then a verdict
+	let r = await run([err(OVER), low("retried")]);
+	assert.deepEqual(r.v, { risk: "low", reason: "retried" });
+	assert.deepEqual(r.ids, ["gpt-6.1-terra", "gpt-6.1-terra"]);
+	same();
+	// (2) three overloads, then luna answers
+	r = await run([err(OVER), err(OVER), err(OVER), low("from luna")]);
+	assert.deepEqual(r.v, { risk: "low", reason: "from luna" });
+	assert.deepEqual(r.ids, ["gpt-6.1-terra", "gpt-6.1-terra", "gpt-6.1-terra", "gpt-6-luna"]);
+	same();
+	// (3) luna fails too: its error is the reason
+	r = await run([err(OVER), err(OVER), err(OVER), err("luna broke")]);
+	assert.deepEqual(r.v, { risk: "high", reason: "classifier failed: luna broke" });
+	assert.equal(r.ids.length, 4);
+	// (4) no luna, or luna without auth: the last terra error
+	for (const [found, auth] of [[false, true], [true, false]]) {
+		reg.luna = found;
+		reg.lunaAuth = auth;
+		r = await run([err(OVER), err(OVER), err(`${OVER} (3)`)]);
+		assert.deepEqual(r.v, { risk: "high", reason: `classifier failed: ${OVER} (3)` });
+		assert.deepEqual(r.ids, ["gpt-6.1-terra", "gpt-6.1-terra", "gpt-6.1-terra"]);
+	}
+	reg.luna = reg.lunaAuth = true;
+	// (5) another error is not retried
+	r = await run([err("OpenAI API error: 429")]);
+	assert.deepEqual(r.v, { risk: "high", reason: "classifier failed: OpenAI API error: 429" });
+	assert.equal(r.ids.length, 1);
+	// (6) an aborted response is not retried
+	r = await run([async () => ({ role: "assistant", stopReason: "aborted", content: [] })]);
+	assert.deepEqual(r.v, { risk: "high", reason: "classifier failed: aborted" });
+	assert.equal(r.ids.length, 1);
+	// (7) the caller's abort ends the wait before a retry
+	seam.retryDelaysMs = [60_000];
+	try {
+		const caller = new AbortController();
+		const t0 = Date.now();
+		setTimeout(() => caller.abort(), 50);
+		r = await run([err(OVER)], caller.signal);
+		assert.ok(Date.now() - t0 < 1000, "returns promptly");
+		assert.equal(r.ids.length, 1);
+		assert.equal(r.v.risk, "high");
+		assert.match(r.v.reason, /overloaded/);
+	} finally {
+		seam.retryDelaysMs = [0, 0];
+	}
 });
 
 test("context: the current branch's last 5 user messages and last 10 tool calls, never prose, thinking, outputs or other branches", () => {

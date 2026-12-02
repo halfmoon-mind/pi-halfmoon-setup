@@ -9,6 +9,8 @@ import { seam } from "./checks.ts";
 import reviewGate, { checkDecision, DECISION, decisionSkip, decisionTask, GAPS, parseVerdict, reviewNotes, reviewTask, runLog, snapshot } from "./review-gate.ts";
 import { seam as modeSeam } from "./mode.ts";
 
+modeSeam.retryDelaysMs = [0, 0];
+
 // Waits, up to 30 s, until `ok()` holds.
 const until = async (ok: () => boolean) => {
 	for (let i = 0; i < 600 && !ok(); i++) await new Promise((r) => setTimeout(r, 50));
@@ -202,7 +204,14 @@ test("a prompt that changed the repo is reviewed before pi settles; a BLOCK send
 
 	// A review with no verdict line: gpt-6.1-terra reads one from it.
 	const asked: any[] = [];
-	let completion = (): any => ({ role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "v", name: "verdict", arguments: { decision: "BLOCK", reason: "a.txt is wrong" } }] });
+	const overload = { role: "assistant", stopReason: "error", content: [], errorMessage: "Our servers are currently overloaded. Please try again later." };
+	const blockVerdict = (reason: string) => ({ role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "v", name: "verdict", arguments: { decision: "BLOCK", reason } }] });
+	const sequence = (...replies: any[]) => () => {
+		if (!replies.length) throw new Error("unexpected request");
+		return replies.shift();
+	};
+	// The first answer is an overload: retried on terra.
+	let completion: () => any = sequence(overload, blockVerdict("a.txt is wrong"));
 	(ctx as any).modelRegistry = {
 		find: (provider: string, id: string) => ({ provider, id }),
 		hasConfiguredAuth: () => true,
@@ -220,6 +229,19 @@ test("a prompt that changed the repo is reviewed before pi settles; a BLOCK send
 	assert.match(asked[0].context.messages[0].content, /^The counter looks wrong/);
 	assert.equal(asked[0].context.tools[0].name, "verdict");
 	assert.equal(asked[0].options.maxRetries, 1);
+	assert.deepEqual(asked.map((a) => a.model.id), ["gpt-6.1-terra", "gpt-6.1-terra"]);
+
+	// Three overloads: gpt-6-luna reads the verdict, and the reviewer still runs once.
+	handlers.before_agent_start({}, ctx);
+	completion = sequence(overload, overload, overload, blockVerdict("luna read it"));
+	writeFileSync(join(repo, "a.txt"), "10b\n");
+	const askedBefore = asked.length;
+	const runsBeforeLuna = reviewCount();
+	const fromLuna = await settle();
+	assert.equal(fromLuna.continue, true);
+	assert.deepEqual(asked.slice(askedBefore).map((a) => a.model.id), ["gpt-6.1-terra", "gpt-6.1-terra", "gpt-6.1-terra", "gpt-6-luna"]);
+	assert.equal(logged.at(-1).verdict, "BLOCK: luna read it");
+	assert.equal(reviewCount(), runsBeforeLuna + 1);
 
 	// No verdict at all: a warning, `unreviewed` in the footer and a NONE entry, until the next prompt.
 	completion = () => {
@@ -1554,6 +1576,26 @@ test("a no-change reply that asks the user something gets one decision check, sh
 		for (const t of ["review-notes", "review-gate", "plan-checks"]) {
 			assert.equal(await settle(turn(ts++, "1번으로 할까요?", [{ role: "custom", customType: t, content: "x", display: true, timestamp: later }])), undefined, t);
 			assert.equal(asked.length, 1, t);
+		}
+
+		// An overload is retried on terra; after three, gpt-6-luna answers and the log names it.
+		const overload = { role: "assistant", stopReason: "error", content: [], errorMessage: "Our servers are currently overloaded. Please try again later." };
+		const gapsReply = { role: "assistant", stopReason: "toolUse", content: [gapsCall({ items: [item] })] };
+		const sequence = (...replies: any[]) => () => {
+			if (!replies.length) throw new Error("unexpected request");
+			return replies.shift();
+		};
+		for (const [replies, model] of [[[overload, gapsReply], "openai/gpt-6.1-terra"], [[overload, overload, overload, gapsReply], "openai/gpt-6-luna"]] as const) {
+			completion = sequence(...replies);
+			const before = asked.length;
+			const retried = await settle(turn(ts++, "1번으로 할까요?"));
+			const ids = asked.slice(before).map((a) => a.model.id);
+			assert.deepEqual(ids, replies.length === 2 ? ["gpt-6.1-terra", "gpt-6.1-terra"] : ["gpt-6.1-terra", "gpt-6.1-terra", "gpt-6.1-terra", "gpt-6-luna"]);
+			assert.equal(retried.entries.length, 1);
+			assert.match(retried.entries[0].content, /1\. 플랜 모드인 경우가 빠졌습니다/);
+			assert.doesNotMatch(retried.entries[0].content, /\n2\. /);
+			assert.equal(logged.at(-1).model, model);
+			assert.equal(logged.at(-1).items.length, 1);
 		}
 
 		completion = () => ({ role: "assistant", stopReason: "toolUse", content: [gapsCall({ items: [] })] });

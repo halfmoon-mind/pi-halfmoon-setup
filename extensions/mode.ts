@@ -3,13 +3,15 @@
 // high is blocked (past 3 highs in a row or 20 in all, a later one asks the user, with a UI only). plan: write/edit only for
 // docs/plans/*.md, no handoff, bash other than plain reads classified with PLAN_RULE. Both: credential paths are not read.
 // The classifier: openai/gpt-6.1-terra rates one tool call low or high from the call, the user's last messages, the latest
-// handoff kickoff (as "plan", not the user's words) and the agent's last tool calls (write/edit text redacted).
+// handoff kickoff (as "plan", not the user's words) and the agent's last tool calls (write/edit text redacted). An overload
+// is retried twice (after 1 s and 2 s), then openai/gpt-6-luna is tried once (completeRetrying).
 import { randomUUID } from "node:crypto";
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import type { AssistantMessage, Tool } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Context, Model, OpenAIResponsesOptions, Tool } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { isHandoffKickoff } from "./handoff-kickoff.ts";
@@ -38,7 +40,30 @@ export type Verdict = { risk: "low" | "high"; reason: string };
 export const seam = {
 	judge: (input: { mode?: string } & object, ctx: ExtensionContext, signal?: AbortSignal, session?: AbortSignal): Promise<unknown> =>
 		classify(input.mode === "plan" ? `${PROMPT}\n${PLAN_RULE}` : PROMPT, input, ctx, signal, session),
+	retryDelaysMs: [1000, 2000],
 };
+
+/** One OpenAI call that survives an overload: pi-ai's maxRetries never retries one reported inside the stream (stopReason
+ * error after HTTP 200), so it is retried after each of seam.retryDelaysMs, then openai/gpt-6-luna is tried once if found
+ * and authed. Other errors, aborts and throws are not retried. Returns the last message and the model that answered. */
+export async function completeRetrying(registry: ExtensionContext["modelRegistry"], model: Model<Api>, context: Context, options: OpenAIResponsesOptions & { signal: AbortSignal }) {
+	let message = await registry.complete(model, context, options as any);
+	const overloaded = () => message?.stopReason === "error" && /overload/i.test(message.errorMessage ?? "");
+	for (const ms of seam.retryDelaysMs) {
+		if (!overloaded() || options.signal.aborted) return { message, model };
+		try {
+			await sleep(ms, undefined, { signal: options.signal });
+		} catch {
+			return { message, model };
+		}
+		if (options.signal.aborted) return { message, model };
+		message = await registry.complete(model, context, options as any);
+	}
+	if (!overloaded() || options.signal.aborted) return { message, model };
+	const luna = registry.find("openai", "gpt-6-luna");
+	if (!luna || !registry.hasConfiguredAuth(luna)) return { message, model };
+	return { message: await registry.complete(luna, context, options as any), model: luna };
+}
 
 const valid = (v: any): v is Verdict =>
 	typeof v === "object" && v !== null && [Object.prototype, null].includes(Object.getPrototypeOf(v)) && Object.keys(v).length === 2 &&
@@ -112,8 +137,8 @@ async function classify(prompt: string, input: object, ctx: ExtensionContext, si
 	if (!ctx.modelRegistry.hasConfiguredAuth(model)) throw new Error("no OpenAI auth for openai/gpt-6.1-terra");
 	const messages = [{ role: "user" as const, content: JSON.stringify(input), timestamp: Date.now() }];
 	const stop = AbortSignal.any([AbortSignal.timeout(30_000), ...[signal, session].filter((s): s is AbortSignal => !!s)]);
-	const options = { reasoningEffort: "low", cacheRetention: "none", sessionId: randomUUID(), maxRetries: 1, signal: stop };
-	return verdict(await ctx.modelRegistry.complete(model, { systemPrompt: prompt, messages, tools: [VERDICT] }, options as any));
+	const options = { reasoningEffort: "low", cacheRetention: "none", sessionId: randomUUID(), maxRetries: 1, signal: stop } as const;
+	return verdict((await completeRetrying(ctx.modelRegistry, model, { systemPrompt: prompt, messages, tools: [VERDICT] }, options)).message);
 }
 
 // The mode lives on globalThis: pi loads each extension in its own module instance and reloads them on /new, /resume and /reload.

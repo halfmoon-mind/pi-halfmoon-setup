@@ -19,7 +19,7 @@ import type { ImageContent, Message, TextContent, Tool } from "@earendil-works/p
 import { type BoundaryContextPreview, type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { gated, parsePlan, runCheck } from "./checks.ts";
 import { activePlan, steps } from "./handoff.ts";
-import { getMode, rateCheck } from "./mode.ts";
+import { completeRetrying, getMode, rateCheck } from "./mode.ts";
 import { discoverAgents } from "./subagent/agents.ts";
 import { nowDoing } from "./subagent/render.ts";
 import { getResultOutput, isFailedResult, runSingleAgent } from "./subagent/run.ts";
@@ -174,14 +174,15 @@ const valid = (v: any): v is Verdict =>
 	typeof v === "object" && v !== null && [Object.prototype, null].includes(Object.getPrototypeOf(v)) && Object.keys(v).length === 2 &&
 	(v.decision === "ALLOW" || v.decision === "BLOCK") && typeof v.reason === "string" && v.reason.length <= 200;
 
-// A review with no verdict line: gpt-6.1-terra reads one from it (as mode.ts's classifier does). Exactly one valid call, else undefined.
+// A review with no verdict line: gpt-6.1-terra reads one from it (as mode.ts's classifier does, an overload retried and then
+// sent to gpt-6-luna). Exactly one valid call, else undefined.
 async function extract(ctx: ExtensionContext, output: string, signal: AbortSignal): Promise<Verdict | undefined> {
 	try {
 		const model = ctx.modelRegistry.find("openai", "gpt-6.1-terra");
 		if (!model || !ctx.modelRegistry.hasConfiguredAuth(model)) return undefined;
 		const messages = [{ role: "user" as const, content: clip(output, 4000), timestamp: Date.now() }];
-		const options = { reasoningEffort: "low", cacheRetention: "none", sessionId: randomUUID(), maxRetries: 1, signal: AbortSignal.any([AbortSignal.timeout(30_000), signal]) };
-		const message = await ctx.modelRegistry.complete(model, { systemPrompt: EXTRACT, messages, tools: [VERDICT] }, options as any);
+		const options = { reasoningEffort: "low", cacheRetention: "none", sessionId: randomUUID(), maxRetries: 1, signal: AbortSignal.any([AbortSignal.timeout(30_000), signal]) } as const;
+		const { message } = await completeRetrying(ctx.modelRegistry, model, { systemPrompt: EXTRACT, messages, tools: [VERDICT] }, options);
 		const calls = Array.isArray(message?.content) ? message.content.filter((c) => c.type === "toolCall") : [];
 		const c = calls[0];
 		if ((message.stopReason === "toolUse" || message.stopReason === "stop") && calls.length === 1 && c!.name === "verdict" && !(c as any).argumentsError && valid(c!.arguments)) return c!.arguments as Verdict;
@@ -189,8 +190,8 @@ async function extract(ctx: ExtensionContext, output: string, signal: AbortSigna
 	return undefined;
 }
 
-// The decision check: on a run that changed nothing, a reply that asks the user something gets one gpt-6.1-terra call
-// for what it leaves out, from the run's (hidden) thinking and the user's messages. Shared with bench/agent/followup-eval.ts.
+// The decision check: on a run that changed nothing, a reply that asks the user something gets one gpt-6.1-terra call (an
+// overload retried, then sent to gpt-6-luna) for what it leaves out, from the run's (hidden) thinking and the user's messages. Shared with bench/agent/followup-eval.ts.
 const GATE_MESSAGES = ["review-gate", "plan-checks", "review-notes"];
 const THINKING_KEEP = 6000; // each end of the run's thinking
 const REPLY_KEEP = 4000;
@@ -236,17 +237,18 @@ export function decisionTask(o: { messages: Messages; since: number }): string {
 	].join("\n\n");
 }
 
-/** One direct call, as extract() makes; never throws. `items` only for exactly one valid gaps call. */
-export async function checkDecision(registry: ExtensionContext["modelRegistry"], task: string, signal: AbortSignal): Promise<{ items?: Gap[]; usage?: unknown; error?: string }> {
+/** One direct call, as extract() makes (an overload retried, then gpt-6-luna); never throws. `items` only for exactly one
+ * valid gaps call; `model` is the one that answered. */
+export async function checkDecision(registry: ExtensionContext["modelRegistry"], task: string, signal: AbortSignal): Promise<{ items?: Gap[]; usage?: unknown; error?: string; model?: string }> {
 	try {
 		const model = registry.find("openai", "gpt-6.1-terra");
 		if (!model || !registry.hasConfiguredAuth(model)) return { error: "no openai/gpt-6.1-terra auth" };
-		const options = { reasoningEffort: "low", cacheRetention: "none", sessionId: randomUUID(), maxRetries: 1, signal: AbortSignal.any([AbortSignal.timeout(45_000), signal]) };
-		const message = await registry.complete(model, { systemPrompt: DECISION, messages: [{ role: "user", content: task, timestamp: Date.now() }], tools: [GAPS] }, options as any);
+		const options = { reasoningEffort: "low", cacheRetention: "none", sessionId: randomUUID(), maxRetries: 1, signal: AbortSignal.any([AbortSignal.timeout(45_000), signal]) } as const;
+		const { message, model: used } = await completeRetrying(registry, model, { systemPrompt: DECISION, messages: [{ role: "user", content: task, timestamp: Date.now() }], tools: [GAPS] }, options);
 		const calls = Array.isArray(message?.content) ? message.content.filter((c) => c.type === "toolCall") : [];
 		const c = calls[0] as any;
-		if ((message.stopReason === "toolUse" || message.stopReason === "stop") && calls.length === 1 && c.name === "gaps" && !c.argumentsError && validGaps(c.arguments)) return { items: c.arguments.items, usage: message.usage };
-		return { usage: message?.usage, error: "malformed" };
+		if ((message.stopReason === "toolUse" || message.stopReason === "stop") && calls.length === 1 && c.name === "gaps" && !c.argumentsError && validGaps(c.arguments)) return { items: c.arguments.items, usage: message.usage, model: `openai/${used.id}` };
+		return { usage: message?.usage, error: "malformed", model: `openai/${used.id}` };
 	} catch (e) {
 		return { error: e instanceof Error ? e.message : String(e) };
 	}
@@ -349,7 +351,7 @@ export default function (pi: ExtensionAPI) {
 			unsubscribe();
 			ctx.ui.setStatus("decision", undefined);
 		}
-		pi.appendEntry("decision-check", { model: "openai/gpt-6.1-terra", usage: r.usage, items: r.items, ...(stop.signal.aborted ? { error: "stopped" } : r.error ? { error: r.error } : {}) });
+		pi.appendEntry("decision-check", { model: r.model ?? "openai/gpt-6.1-terra", usage: r.usage, items: r.items, ...(stop.signal.aborted ? { error: "stopped" } : r.error ? { error: r.error } : {}) });
 		if (!r.items?.length || stop.signal.aborted || ctx.hasPendingMessages()) return;
 		const content = [
 			"A second model read this reply with the reasoning behind it and lists what the reply may leave out; it did not check them. When the user next writes, check each against the code or the session first, then say how each one that holds is handled, or carry it on as an open question (for a plan, an unchecked assumption), not as decided.",

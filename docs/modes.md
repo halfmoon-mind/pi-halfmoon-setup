@@ -6,7 +6,7 @@
 
 ## auto
 
-The default. A call runs unrated when it is plainly harmless; anything else goes to `openai/gpt-6.1-terra`, which rates it `low` or `high`. Low runs silently. High is blocked, and the model is told why and not to retry or work around it.
+The default. A call runs unrated when it is plainly harmless; anything else goes to `openai/gpt-6.1-terra`, which rates it `low` or `high`. An overload is retried twice (after 1 s and 2 s), then `openai/gpt-6-luna` is tried once if the request has not timed out or been cancelled. Low runs silently. High is blocked, and the model is told why and not to retry or work around it.
 
 - **bash** runs unrated only for one listed read command with no `;`, `&`, `|`, `>`, `<`, backtick, `$` or newline: `ls`, `cat`, `head`, `tail`, `wc`, `pwd`, `echo`, `which`, `file`, `stat`, `du`, `df`, `tree`, `rg`, `grep`, or `git` with `status`, `diff`, `log`, `show`, `rev-parse`, `ls-files` or `blame`. Flags that make those write or run code (`rg --pre`, `git --output` or `--ext-diff`, `tree -o`, `file -C`, and similar) an argument that names a credential path, and any glob, brace, `~user` or `..` operand (whose matches or target the gate cannot see, such as a symlink to a credential) send it to the classifier. `find` and `git branch` are always rated. A listed command can still run code through a repository config that was already planted (a git config that `git status` reads, for example); that is accepted.
 - **powershell** is always rated, since PowerShell runs a parenthesized argument as a command.
