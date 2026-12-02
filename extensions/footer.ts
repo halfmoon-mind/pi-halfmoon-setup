@@ -5,13 +5,14 @@
  *   CH89% $1.234 ━━──────── 14%/200k (auto)                 complex → claude-opus-5-5 • medium
  *
  * Extension statuses go on the right of the first line, except router.ts's "router" status (the
- * session's tier), which leads the model it routed to, and timing.ts's "time" status (the running
- * prompt's timer), which follows the context bar. Under a virtual model the thinking level is
+ * session's tier), which leads the model it routed to, mode.ts's "mode" status, shown as
+ * "[auto mode]" before the model, and timing.ts's "time" status (the running prompt's timer), which
+ * follows the context bar. Under a virtual model the thinking level is
  * the one the latest response used, shown once. `*` marks uncommitted changes. The cost is what the
  * session, its subagents included, would cost at API prices, subscriptions or not.
  *
- * The "gpt" and "claude" statuses, the subscriptions' usage, are set here; pi-claude-cli also sets
- * "claude" from each reply.
+ * The "gpt", "claude" and "gemini" (agy's) statuses, the subscriptions' usage, are set here;
+ * pi-claude-cli also sets "claude" from each reply.
  */
 
 import { execFile } from "node:child_process";
@@ -122,12 +123,47 @@ async function claudeLimits(theme: Theme): Promise<string | undefined> {
 	}
 }
 
+interface AgyBucket {
+	window: string; // "5h", "weekly"
+	remaining_fraction?: number;
+	reset_time: string;
+}
+
+// `agy -p /usage` answers from the backend without a model turn (agy 1.1.11+), reading agy's own login.
+// ponytail: an agy older than 1.1.11 sends "/usage" as a prompt, spending quota; no version check.
+// Only the Gemini group: the agy agents run Gemini. No agy installed: no status at all (this throws).
+async function geminiLimits(theme: Theme): Promise<string | undefined> {
+	try {
+		const stdout = await new Promise<string>((resolve, reject) =>
+			execFile("agy", ["-p", "/usage", "--output-format", "json"], { timeout: 30_000 }, (error, out) => (error ? reject(error) : resolve(out))),
+		);
+		const groups: { name: string; buckets: AgyBucket[] }[] = JSON.parse(stdout).command.data.groups;
+		const windows = groups
+			.find((g) => /^gemini/i.test(g.name))!
+			// A bucket without a fraction is spent.
+			.buckets.map((b) => ({ label: b.window === "weekly" ? "7d" : b.window, used: 1 - (b.remaining_fraction ?? 0), resetsAt: Date.parse(b.reset_time) / 1000 }))
+			.sort((a, b) => a.label.localeCompare(b.label));
+		return formatLimits("gemini", windows, theme);
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code === "ENOENT") throw e;
+		return undefined;
+	}
+}
+
 // Usage that cannot be read shows as `?`, so a failed fetch (seen: a 429) is not mistaken for no subscription.
 // Claude's `?` only at session start: later, the status pi-claude-cli set from a reply is newer than a failed fetch.
 function showLimits(ctx: ExtensionContext, starting = false) {
 	// A session replaced while this was fetching leaves `ctx` stale, and its setStatus throws.
 	gptLimits(ctx.ui.theme).then((text) => ctx.ui.setStatus("gpt", text ?? "gpt ?")).catch(() => {});
 	claudeLimits(ctx.ui.theme).then((text) => (text || starting) && ctx.ui.setStatus("claude", text ?? "claude ?")).catch(() => {});
+	// agy takes ~5 s to answer, so the session starts with a placeholder; no agy installed clears it.
+	if (starting) ctx.ui.setStatus("gemini", "gemini …");
+	geminiLimits(ctx.ui.theme)
+		.then(
+			(text) => ctx.ui.setStatus("gemini", text ?? "gemini ?"),
+			() => ctx.ui.setStatus("gemini", undefined),
+		)
+		.catch(() => {});
 }
 
 interface Stats {
@@ -195,7 +231,7 @@ function render(ctx: ExtensionContext, theme: Theme, footerData: ReadonlyFooterD
 	const statuses = footerData.getExtensionStatuses();
 	// Each colored on its own, so a status can color itself.
 	const others = [...statuses]
-		.filter(([key]) => key !== "router" && key !== "time")
+		.filter(([key]) => key !== "router" && key !== "time" && key !== "mode")
 		.sort(([a], [b]) => a.localeCompare(b))
 		.map(([, text]) => theme.fg("muted", text.replace(/\s+/g, " ").trim()))
 		.join(theme.fg("muted", " · "));
@@ -222,7 +258,8 @@ function render(ctx: ExtensionContext, theme: Theme, footerData: ReadonlyFooterD
 	const level = (virtual && latest?.thinkingLevel) || ctx.thinkingLevel;
 	if (model?.reasoning && level && !pending) tail += ` • ${level === "off" ? "thinking off" : level}`;
 	// router.ts marks a tier taken by default with `?`.
-	const right = theme.fg(!tier ? "dim" : tier.includes("?") ? "warning" : "accent", head) + theme.fg("dim", tail);
+	const mode = statuses.get("mode");
+	const right = (mode ? theme.fg("muted", `[${mode} mode] `) : "") + theme.fg(!tier ? "dim" : tier.includes("?") ? "warning" : "accent", head) + theme.fg("dim", tail);
 
 	return [spread(theme.fg("dim", where), others, width), spread(left, right, width)];
 }

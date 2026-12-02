@@ -2,7 +2,7 @@
 
 **English** | [한국어](modes.ko.md)
 
-`extensions/mode.ts` checks each tool call before it runs and never asks per call. There are two modes, shown in the footer as `auto` or `plan`. Shift+Tab (or `/mode`) switches between them. These are tool policies decided by a classifier, not OS isolation: every call that runs has your full permissions.
+`extensions/mode.ts` checks each tool call before it runs and never asks per call. There are two modes, shown on the footer's second line before the model as `[auto mode]` or `[plan mode]`. Shift+Tab (or `/mode`) switches between them. These are tool policies decided by a classifier, not OS isolation: every call that runs has your full permissions.
 
 ## auto
 
