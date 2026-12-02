@@ -385,7 +385,19 @@ test("an agy/ agent runs `agy -p` with per-session settings; its JSON reply maps
 		mkdirSync(join(process.env.PI_CODING_AGENT_DIR!, "agents"));
 		writeFileSync(join(process.env.PI_CODING_AGENT_DIR!, "agents", "planned.md"), "---\nname: planned\ndescription: test\nmode: plan\nmodel: agy/x\n---\n");
 		refused(await run("planned", "ok"));
+		// a switch to plan while setup awaits is seen before agy launches
+		const switching = run("writer", "ok");
+		(globalThis as any)[KEY] = { mode: "plan", flagApplied: true };
+		refused(await switching);
+		(globalThis as any)[KEY] = { mode: "auto", flagApplied: true };
 		assert.equal(calls().length, before);
+
+		// an empty tools list counts as unset, so that agent can write (as the README says)
+		writeFileSync(join(process.env.PI_CODING_AGENT_DIR!, "agents", "empty.md"), "---\nname: empty\ndescription: test\ntools: []\nmodel: agy/x\n---\n");
+		assert.equal((await run("empty", "ok")).exitCode, 0);
+		const rw = JSON.parse(flag(calls().at(-1).argv, "--settings")).permissions;
+		assert.deepEqual(rw.allow, [`write_file(${real})`]);
+		assert.ok(!rw.deny.includes("write_file(*)"));
 	} finally {
 		process.env.PATH = saved.path;
 		if (saved.agentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;

@@ -326,6 +326,8 @@ async function runAgy(
 	try {
 		// Checked after the last await, so an abort during setup never launches agy; from here to the listener is synchronous.
 		if (signal?.aborted) throw new Error("Subagent was aborted");
+		// The mode read before the await is stale if the user switched to plan meanwhile.
+		if ((globalThis as any)[Symbol.for("pi-halfmoon-setup/mode")]?.mode === "plan") return fail("agy agents do not run in plan mode");
 		let stdout = "";
 		let wasAborted = false;
 		emitUpdate();
