@@ -181,10 +181,13 @@ When classification fails, it uses `complex` on Opus. See [docs/routing.md](docs
 | `worker` | `pi-claude-cli/claude-opus:high` | Implements the assigned task |
 | `deep-worker` | `openai/gpt-6.2-sol:medium` | Delivers one logic-heavy goal that tests can settle, or replies `ESCALATE` (oh-my-openagent's deep-low lane) |
 | `reviewer` | `openai/gpt-6.2-sol:high` | Reviews code quality and security with a different model family |
+| `writer` | `agy/gemini-4-neon-high` | Writes and edits documents with Gemini through the Antigravity CLI |
+| `doc-reviewer` | `agy/gemini-4-neon-high` | Reviews documents for contradictions, inconsistencies and improvements with Gemini; read-only |
 
 - Claude model names are partial names that pi resolves. Set roles and models in [`agents/`](agents/).
 - If [pi-web-access](https://www.npmjs.com/package/pi-web-access) is installed (`pi install npm:pi-web-access`), `scout`, `planner` and `plan-reviewer` can use its `web_search`, `fetch_content` and `get_search_content` tools; without it the names are ignored. `reviewer`, which the review gate also runs, does not get them: no mode gate checks those tools, so prompt injection in reviewed code could send data anywhere.
 - The `subagent` tool lists agents with their `description`, so the main model can delegate on its own (e.g. a logic-heavy subtask to `deep-worker`). Run `/reload` after adding an agent.
+- An `agy/<id>` model runs that agent with `agy -p` (if `agy` is missing, out of quota or fails, the call fails with a note telling the main model to do the task itself; needs `agy` on PATH and an agy login; ids come from `agy models`, effort is in the id; it uses the agy subscription quota) in accept-edits mode, with per-session settings that allow writes only in its cwd and deny shell commands, URL execution, MCP tools, writes to `.git` and reads of the credential paths (an agent whose `tools` lists tools but not write or edit gets no writes at all; an empty `tools` counts as unset, so it can write). Since commands are denied it cannot search, so the task must name the files. What it reads goes to Google under the agy account. These are agy's own tool rules, not OS isolation. It is refused in plan mode. [Antigravity's terms](https://antigravity.google/terms) §6 allow calling agy as a subagent from another harness, but its FAQ still says wrapping agy in third-party coding agents is not supported on consumer plans.
 
 **Agent scope:**
 

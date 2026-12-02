@@ -192,7 +192,7 @@ function readTargets(path: string, cwd: string): string[] {
 const CREDENTIAL_DIRS = [".ssh", ".aws", ".gnupg", ".netrc", ".config/gh"];
 
 /** Whether p is under a credential path (known_hosts and ssh config excepted), as spelled or resolved. */
-const credentialPaths = () => [...CREDENTIAL_DIRS.map((d) => real(join(homedir(), d))), join(real(getAgentDir()), "auth.json")];
+export const credentialPaths = () => [...CREDENTIAL_DIRS.map((d) => real(join(homedir(), d))), join(real(getAgentDir()), "auth.json")];
 
 function credential(p: string): boolean {
 	const home = homedir();

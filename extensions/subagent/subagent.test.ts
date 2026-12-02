@@ -1,13 +1,13 @@
 // Run: node --import ./extensions/test-hooks.ts --test extensions/subagent/subagent.test.ts
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import { discoverAgents } from "./agents.ts";
 import subagent from "./index.ts";
-import { runSingleAgent } from "./run.ts";
+import { getResultOutput, isFailedResult, runSingleAgent } from "./run.ts";
 
 // A fresh, empty agent dir, so neither the real ~/.pi/agent/agents nor another test's agents override this package's.
 const freshAgentDir = () => (process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "subagent-test-")));
@@ -29,6 +29,8 @@ test("the package's agents load with their models; user and project agents with 
 		"plan-reviewer": "user openai/gpt-6.2-sol:high",
 		reviewer: "user openai/gpt-6.2-sol:high",
 		worker: "user pi-claude-cli/claude-opus:high",
+		writer: "user agy/gemini-4-neon-high",
+		"doc-reviewer": "user agy/gemini-4-neon-high",
 	});
 });
 
@@ -277,4 +279,118 @@ test("an aborted subagent that ignores SIGTERM is killed with SIGKILL after 5s",
 	while (!existsSync(ready)) await new Promise((r) => setTimeout(r, 50));
 	abort.abort();
 	await assert.rejects(run, /aborted/);
+});
+
+test("an agy/ agent runs `agy -p` with per-session settings; its JSON reply maps to a result, and failures say why", async () => {
+	const saved = { path: process.env.PATH, agentDir: process.env.PI_CODING_AGENT_DIR };
+	const KEY = Symbol.for("pi-halfmoon-setup/mode");
+	const mode = (globalThis as any)[KEY];
+	try {
+		freshAgentDir();
+		// Stand-in agy on PATH: logs how it was called and replies by the task in its -p prompt.
+		const bin = mkdtempSync(join(tmpdir(), "fake-agy-"));
+		const log = join(bin, "calls.jsonl");
+		const usage = { input_tokens: 10, output_tokens: 5, thinking_tokens: 3, cache_read_tokens: 2, total_tokens: 20 };
+		const replies = {
+			ok: [0, JSON.stringify({ status: "SUCCESS", response: "  done\n", usage })],
+			quota: [1, JSON.stringify({ status: "ERROR", error: "quota" })],
+			denied: [0, JSON.stringify({ status: "SUCCESS", response: "", denied_actions: [{ action: "write_file" }] })],
+			garbage: [0, "not json"],
+			exit2: [2, JSON.stringify({ status: "SUCCESS", response: "x" })],
+		};
+		writeFileSync(
+			join(bin, "agy"),
+			`#!/usr/bin/env node
+			const { appendFileSync } = require("node:fs");
+			const argv = process.argv.slice(2);
+			appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv, cwd: process.cwd() }) + "\\n");
+			const p = argv[argv.indexOf("-p") + 1];
+			const [code, out] = ${JSON.stringify(replies)}[p.slice(p.lastIndexOf("Task: ") + 6)];
+			process.stdout.write(out);
+			process.exitCode = code;`,
+			{ mode: 0o755 },
+		);
+		process.env.PATH = `${bin}${delimiter}${process.env.PATH}`;
+		const cwd = mkdtempSync(join(tmpdir(), "agy-project-"));
+		const real = realpathSync(cwd);
+		const run = (name: string, task: string, forcePlan?: boolean) =>
+			runSingleAgent(cwd, {}, discoverAgents(cwd, "user").agents, name, task, cwd, undefined, undefined, undefined, (results) => ({ mode: "single", agentScope: "user", projectAgentsDir: null, results }), forcePlan);
+		const calls = () => readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+		const flag = (argv: string[], name: string) => argv[argv.indexOf(name) + 1]!;
+		(globalThis as any)[KEY] = { mode: "auto", flagApplied: true };
+
+		// (a) success
+		const ok = await run("writer", "ok");
+		assert.equal(ok.exitCode, 0);
+		assert.equal(getResultOutput(ok), "done");
+		assert.equal(ok.model, "agy/gemini-4-neon-high");
+		assert.deepEqual(ok.usage, { input: 10, output: 8, cacheRead: 2, cacheWrite: 0, cost: 0, contextTokens: 20, turns: 1 });
+		const call = calls().at(-1);
+		assert.equal(call.cwd, real);
+		assert.match(flag(call.argv, "-p"), /^You are a writer agent[\s\S]*\n\nTask: ok$/);
+		assert.equal(flag(call.argv, "--model"), "gemini-4-neon-high");
+		assert.equal(flag(call.argv, "--mode"), "accept-edits");
+		assert.equal(flag(call.argv, "--output-format"), "json");
+		const logFile = flag(call.argv, "--log-file");
+		assert.ok(!logFile.startsWith(real) && !logFile.startsWith(cwd), logFile);
+		assert.ok(!existsSync(dirname(logFile)), "the log's temp dir is removed");
+		const settings = JSON.parse(flag(call.argv, "--settings"));
+		assert.deepEqual(settings.permissions.allow, [`write_file(${real})`]);
+		for (const d of ["command(*)", "execute_url(*)", "mcp(*)", `write_file(${real}/.git)`]) assert.ok(settings.permissions.deny.includes(d), d);
+		assert.ok(settings.permissions.deny.some((d: string) => /^read_file\(.*auth\.json\)$/.test(d)));
+		assert.ok(!settings.permissions.deny.includes("write_file(*)"));
+		assert.deepEqual(settings.trustedWorkspaces, [real]);
+
+		// (b) quota, (c) denied action, (e) no JSON and a nonzero exit
+		const quota = await run("writer", "quota");
+		assert.ok(isFailedResult(quota));
+		assert.match(getResultOutput(quota), /^agy: quota\. .*do the task yourself/);
+		const denied = await run("writer", "denied");
+		assert.ok(isFailedResult(denied));
+		assert.match(getResultOutput(denied), /denied/);
+		assert.match(getResultOutput(await run("writer", "garbage")), /agy printed no JSON \(exit 0\)/);
+		const exit2 = await run("writer", "exit2");
+		assert.ok(isFailedResult(exit2));
+		assert.match(getResultOutput(exit2), /^agy exited 2\. /);
+		// agy not installed: a spawn failure, with the same fallback
+		const pathWithAgy = process.env.PATH;
+		process.env.PATH = mkdtempSync(join(tmpdir(), "no-agy-"));
+		const missing = await run("writer", "ok");
+		process.env.PATH = pathWithAgy;
+		assert.ok(isFailedResult(missing));
+		assert.match(getResultOutput(missing), /ENOENT[\s\S]*do the task yourself/);
+
+		// (f) a read-only agent gets no writes
+		const review = await run("doc-reviewer", "ok");
+		assert.equal(review.exitCode, 0);
+		const ro = JSON.parse(flag(calls().at(-1).argv, "--settings")).permissions;
+		assert.deepEqual(ro.allow, []);
+		assert.ok(ro.deny.includes("write_file(*)") && ro.deny.includes("mcp(*)"));
+
+		// an abort during setup (before the log dir exists) rejects without launching agy
+		const ac = new AbortController();
+		const started = calls().length;
+		const pending = runSingleAgent(cwd, {}, discoverAgents(cwd, "user").agents, "writer", "ok", cwd, undefined, ac.signal, undefined, (results) => ({ mode: "single", agentScope: "user", projectAgentsDir: null, results }));
+		ac.abort();
+		await assert.rejects(pending, /Subagent was aborted/);
+		assert.equal(calls().length, started);
+
+		// (d) refused in plan, without running agy
+		const before = calls().length;
+		const refused = (r: Awaited<ReturnType<typeof run>>) => assert.ok(isFailedResult(r) && getResultOutput(r).startsWith("agy agents do not run in plan mode. "));
+		(globalThis as any)[KEY] = { mode: "plan", flagApplied: true };
+		refused(await run("writer", "ok"));
+		(globalThis as any)[KEY] = { mode: "auto", flagApplied: true };
+		refused(await run("writer", "ok", true));
+		mkdirSync(join(process.env.PI_CODING_AGENT_DIR!, "agents"));
+		writeFileSync(join(process.env.PI_CODING_AGENT_DIR!, "agents", "planned.md"), "---\nname: planned\ndescription: test\nmode: plan\nmodel: agy/x\n---\n");
+		refused(await run("planned", "ok"));
+		assert.equal(calls().length, before);
+	} finally {
+		process.env.PATH = saved.path;
+		if (saved.agentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = saved.agentDir;
+		if (mode === undefined) delete (globalThis as any)[KEY];
+		else (globalThis as any)[KEY] = mode;
+	}
 });

@@ -181,10 +181,13 @@ Shift+Tab(또는 `/mode`)으로 auto와 plan을 전환합니다. auto에서는 �
 | `worker` | `pi-claude-cli/claude-opus:high` | 할당된 작업을 구현 |
 | `deep-worker` | `openai/gpt-6.2-sol:medium` | 테스트로 확인할 수 있는 논리 중심 목표 하나를 구현하거나 `ESCALATE`로 답함 (oh-my-openagent의 deep-low 레인) |
 | `reviewer` | `openai/gpt-6.2-sol:high` | 다른 모델 계열로 코드 품질과 보안 리뷰 |
+| `writer` | `agy/gemini-4-neon-high` | Antigravity CLI로 Gemini가 문서를 쓰고 고침 |
+| `doc-reviewer` | `agy/gemini-4-neon-high` | Gemini로 문서의 모순·불일치·개선점을 검토, 읽기 전용 |
 
 - Claude 모델명은 pi가 해석하는 부분 이름입니다. 역할과 모델은 [`agents/`](agents/)의 Markdown 파일에서 설정합니다.
 - [pi-web-access](https://www.npmjs.com/package/pi-web-access)가 설치되어 있으면(`pi install npm:pi-web-access`) `scout`, `planner`, `plan-reviewer`가 그 `web_search`, `fetch_content`, `get_search_content` 도구를 씁니다. 설치되어 있지 않으면 이 이름들은 무시됩니다. 리뷰 게이트도 쓰는 `reviewer`에는 주지 않습니다. 모드 게이트가 이 도구들을 검사하지 않으므로, 리뷰하는 코드의 프롬프트 인젝션이 어디로든 데이터를 보낼 수 있기 때문입니다.
 - `subagent` 도구가 에이전트 목록과 `description`을 모델에 보여 주므로, 메인 모델이 스스로 위임할 수 있습니다(예: 논리 중심 하위 작업을 `deep-worker`에). 에이전트를 추가한 뒤에는 `/reload`를 실행하세요.
+- 모델이 `agy/<id>`인 에이전트는 `agy -p`로 실행됩니다(agy가 없거나 할당량이 다했거나 실패하면 호출이 실패하고, 메인 모델에게 직접 하라는 안내가 붙습니다. PATH에 `agy`와 agy 로그인이 필요하고, id는 `agy models`에서 확인하며 effort는 id에 포함됩니다. agy 구독 할당량을 씁니다). accept-edits 모드로 돌고, 세션별 설정이 cwd 안에서만 쓰기를 허용하고 셸 명령, URL 실행, MCP 도구, `.git` 쓰기, 자격 증명 경로 읽기를 거부합니다(`tools`에 도구를 적었지만 write와 edit이 없는 에이전트는 쓰기가 전혀 허용되지 않음. 빈 `tools`는 지정하지 않은 것으로 보아 쓰기가 허용됨). 명령이 거부되므로 검색할 수 없어서, 작업에 파일을 직접 적어야 합니다. 읽은 내용은 agy 계정으로 Google에 전송됩니다. 이는 agy 자체의 도구 규칙이지 OS 격리가 아닙니다. plan 모드에서는 거부됩니다. [Antigravity 약관](https://antigravity.google/terms) §6은 다른 하니스에서 agy를 서브에이전트로 호출하는 것을 허용하지만, FAQ에는 여전히 소비자 요금제에서 서드파티 코딩 에이전트 안에 agy를 감싸는 것은 지원하지 않는다고 되어 있습니다.
 
 **에이전트 범위:**
 
