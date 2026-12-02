@@ -30,6 +30,7 @@ const MAX_REVIEWS = 3;
 const MAX_CHECK_ROUNDS = 3;
 // ponytail: Esc stops a review; the timeout only bounds a reviewer that hangs.
 const REVIEW_TIMEOUT_MS = 10 * 60_000;
+const clock = (s: number) => `${s >= 60 ? `${Math.floor(s / 60)}m` : ""}${s % 60}s`; // elapsed time in the wait widgets
 // The reviewer's view of the session: enough recent messages that a short "go ahead" has its context,
 // and the run's tool calls, capped so a long run cannot crowd out the diff.
 const REQUESTS = 3;
@@ -452,13 +453,25 @@ export default function (pi: ExtensionAPI) {
 		} else if (commands.length && checkRounds >= MAX_CHECK_ROUNDS) {
 			ctx.ui.notify(`review gate: the plan's checks already ran ${MAX_CHECK_ROUNDS} rounds this prompt, so they were not run again before the review`, "warning");
 		} else if (commands.length) {
-			ctx.ui.setWidget("review", [ctx.ui.theme.fg("accent", "Running the plan's checks…")]);
+			const results: Awaited<ReturnType<typeof runCheck>>[] = [];
+			// Which check runs and for how long: a full test suite takes minutes while pi looks idle.
+			const checksStart = Date.now();
+			const showChecks = () => {
+				const s = Math.floor((Date.now() - checksStart) / 1000);
+				const c = commands[results.length]?.replace(/\s+/g, " ") ?? "";
+				ctx.ui.setWidget("review", [
+					ctx.ui.theme.fg("accent", `Running the plan's checks (${Math.min(results.length + 1, commands.length)}/${commands.length})…${s ? ` ${clock(s)}` : ""}`),
+					ctx.ui.theme.fg("dim", `now: ${c.length > 80 ? `${c.slice(0, 79)}…` : c}`),
+				]);
+			};
+			showChecks();
 			// Esc stops the checks, with the review's listener: consumed only when a message is queued.
 			// A steer queued meanwhile stops the running command too, so pi runs it without waiting for the check; a follow-up waits.
 			const stop = new AbortController();
 			const poll = setInterval(() => {
 				try {
 					if (steerQueued()) stop.abort();
+					else showChecks();
 				} catch {
 					stop.abort(); // a stale ctx
 				}
@@ -468,11 +481,11 @@ export default function (pi: ExtensionAPI) {
 				stop.abort();
 				return ctx.hasPendingMessages() ? { consume: true } : undefined;
 			});
-			const results = [];
 			try {
 				// ponytail: checks that already passed re-run each round; skip them if rounds get slow.
 				for (const c of commands) {
 					if (steerQueued() || stop.signal.aborted) break;
+					showChecks();
 					// Rated as bash at the check's cwd; the plan file's text is the agent's, so a high is not run and no one is asked.
 					results.push(await runCheck(c, root, (command, cwd) => rateCheck(command, cwd, ctx, stop.signal), stop.signal));
 				}
@@ -541,7 +554,7 @@ export default function (pi: ExtensionAPI) {
 		let retrying = false;
 		let reviewerMessages: Message[] = [];
 		const showReview = (s: number) => {
-			ctx.ui.setWidget("review", [ctx.ui.theme.fg("accent", `GPT reviewing the changes${retrying ? " again" : ""}…${s ? ` ${s >= 60 ? `${Math.floor(s / 60)}m` : ""}${s % 60}s` : ""}`), nowDoing(reviewerMessages, ctx.ui.theme.fg.bind(ctx.ui.theme))]);
+			ctx.ui.setWidget("review", [ctx.ui.theme.fg("accent", `GPT reviewing the changes${retrying ? " again" : ""}…${s ? ` ${clock(s)}` : ""}`), nowDoing(reviewerMessages, ctx.ui.theme.fg.bind(ctx.ui.theme))]);
 			shown = s;
 		};
 		showReview(0);

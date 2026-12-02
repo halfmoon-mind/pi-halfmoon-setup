@@ -694,9 +694,11 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 	const outcomes: Record<string, { out: string; code: number }> = { "check-1": { out: `${"x".repeat(3000)}END-1`, code: 1 }, "check-2": { out: "ok", code: 0 }, crit: { out: "crit failed", code: 2 } };
 	const calls: string[] = [];
 	const cwds: string[] = [];
+	let during: ((command: string) => Promise<void>) | undefined; // runs while a check runs
 	seam.exec = async (command, cwd, options) => {
 		calls.push(command);
 		cwds.push(cwd);
+		await during?.(command);
 		options.onData(Buffer.from(outcomes[command]!.out));
 		return { exitCode: outcomes[command]!.code };
 	};
@@ -734,7 +736,7 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 		assert.doesNotMatch(content, /x{2000}/, "only the tail");
 		assert.deepEqual(calls, ["check-1"]);
 		assert.deepEqual(judged, [["check-1", repo]], "each check is rated at its cwd before it runs");
-		assert.deepEqual(widgets, ["Running the plan's checks…"]);
+		assert.deepEqual(widgets.slice(0, 2), ["Running the plan's checks (1/1)…", "now: check-1"], "the widget names the running check");
 		assert.deepEqual(logged.map((e) => [e.customType, e.results.map((r: any) => [r.command, r.ok, r.exitCode])]), [["plan-checks", [["check-1", false, 1]]]]);
 		assert.equal(reviewCount(), 0);
 		delete process.env.PI_EVAL;
@@ -755,7 +757,27 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 		calls.length = 0;
 		planFile("x", "x");
 		change();
-		const crit = await settle();
+		// The widget names each check as the round reaches it, and the poll shows the time since the round began.
+		const realNow = Date.now;
+		let frozen = realNow(); // only the test moves it, so the time shown is exact
+		Date.now = () => frozen;
+		during = async (command) => {
+			if (command !== "check-2") return;
+			frozen += 75_000;
+			await new Promise((r) => setTimeout(r, 600)); // one 500 ms poll
+		};
+		widgets.length = 0;
+		let crit;
+		try {
+			crit = await settle();
+		} finally {
+			Date.now = realNow;
+			during = undefined;
+		}
+		const shown = widgets.join("\n");
+		assert.match(shown, /^Running the plan's checks \(1\/2\)…\nnow: check-2\n/, "no time before a second has passed");
+		assert.match(shown, /\(1\/2\)… 1m15s\nnow: check-2\n/, "the poll shows the elapsed time");
+		assert.match(shown, /\(2\/2\)… 1m15s\nnow: crit$/, "the next check replaces the last one");
 		assert.equal(crit.continue, true);
 		assert.match(crit.entries[0].content, /and its success criteria[\s\S]*`crit` exited 2:\n```\ncrit failed\n```/);
 		assert.doesNotMatch(crit.entries[0].content, /`check-2` exited/);
