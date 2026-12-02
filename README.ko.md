@@ -13,8 +13,8 @@
 flowchart LR
   req[첫 요청] --> cls{"Haiku가 한 번 분류<br/>(실패 시 Opus)"}
   cls -->|quick| sonnet[Sonnet]
-  cls -->|"standard, complex"| opus[Opus]
-  cls -->|"deep, complex-high"| fable[Fable]
+  cls -->|standard| opus[Opus]
+  cls -->|deep| fable[Fable]
 ```
 
 ```mermaid
@@ -30,8 +30,8 @@ flowchart LR
 
 | 기능 | 설명 |
 |---|---|
-| **세션 단위 라우팅** | 메인 세션은 Opus, 빠른 질문은 Sonnet, 논리 중심(`deep`)이거나 아주 어려운 작업은 Fable, thinking 레벨도 난이도에 맞춤 |
-| **Haiku 분류기** | Claude Haiku가 `claude` 로그인으로 티어와 thinking을 고르고, 실패하면 Opus로 진행 |
+| **세션 단위 라우팅** | 메인 세션은 Opus, 빠른 질문은 Sonnet, 대규모·여러 모듈에 걸치거나 논리 중심(`deep`)인 작업은 Fable, Opus는 high thinking |
+| **Haiku 분류기** | Claude Haiku가 `claude` 로그인으로 티어를 고르고, 실패하면 Opus로 진행 |
 | **역할별 서브에이전트** | 탐색·계획·구현·리뷰를 독립된 컨텍스트에서 수행 |
 | **워크플로 명령어** | `/implement`, `/scout-and-plan`, `/implement-and-review`, `/deep` |
 | **계획 먼저** | 간단한 수정보다 큰 변경은 리뷰를 거친 계획 파일을 만들고, 세션이 얼마나 찼는지에 따라 새 세션이나 worker 서브에이전트에서 구현 |
@@ -161,15 +161,15 @@ Shift+Tab(또는 `/mode`)으로 auto와 plan을 전환합니다. auto에서는 �
 
 ## 모델 선택
 
-`router/auto`는 첫 사용자 메시지를 티어 하나로 분류합니다. `standard`와 `complex`는 같은 분류의 thinking 레벨도 따르고, 나머지 티어는 `medium`을 씁니다.
+`router/auto`는 첫 사용자 메시지를 티어 하나로 분류합니다. `standard`는 `high` thinking, 나머지 티어는 `medium`을 씁니다.
 
 | 티어 | 모델 |
 |---|---|
 | `quick` | Sonnet |
-| `standard`, `complex` | Opus |
-| `deep`, `complex-high` | Fable |
+| `standard` | Opus |
+| `deep` | Fable |
 
-분류할 수 없으면 `complex` 티어의 Opus를 씁니다. 전체 티어 표, 분류기, 데이터셋 로그는 [라우팅](docs/routing.ko.md)에 있습니다.
+분류할 수 없으면 `standard` 티어의 Opus를 씁니다. 전체 티어 표, 분류기, 데이터셋 로그는 [라우팅](docs/routing.ko.md)에 있습니다.
 
 ### 에이전트
 

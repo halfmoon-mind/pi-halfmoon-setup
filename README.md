@@ -13,8 +13,8 @@ Same model router, subagents, and workflow prompts on every machine. `router/aut
 flowchart LR
   req[First request] --> cls{"Haiku classifies once<br/>(fallback: Opus)"}
   cls -->|quick| sonnet[Sonnet]
-  cls -->|"standard, complex"| opus[Opus]
-  cls -->|"deep, complex-high"| fable[Fable]
+  cls -->|standard| opus[Opus]
+  cls -->|deep| fable[Fable]
 ```
 
 ```mermaid
@@ -30,8 +30,8 @@ flowchart LR
 
 | Feature | What it does |
 |---|---|
-| **Per-session routing** | Main session on Opus, quick questions on Sonnet; logic-heavy (`deep`) and very hard work on Fable; thinking level to match |
-| **Haiku classifier** | Claude Haiku picks the tier and thinking through your `claude` login; falls back to Opus |
+| **Per-session routing** | Main session on Opus, quick questions on Sonnet; large, cross-cutting or logic-heavy (`deep`) work on Fable; Opus at high thinking |
+| **Haiku classifier** | Claude Haiku picks the tier through your `claude` login; falls back to Opus |
 | **Role-based subagents** | Explore, plan, implement, and review in isolated contexts |
 | **Workflow commands** | `/implement`, `/scout-and-plan`, `/implement-and-review`, `/deep` |
 | **Plan first** | Anything bigger than a quick fix gets a reviewed plan file, then builds in a new session or a worker subagent depending on how full the session is |
@@ -161,15 +161,15 @@ See [docs/modes.md](docs/modes.md) for the rules, what goes to OpenAI, the Shift
 
 ## Model selection
 
-`router/auto` classifies the first user message into a tier; `standard` and `complex` also take the classifier's thinking level, and the other tiers run at `medium`:
+`router/auto` classifies the first user message into a tier; `standard` runs at `high` thinking, and the other tiers at `medium`:
 
 | Tier | Model |
 |---|---|
 | `quick` | Sonnet |
-| `standard`, `complex` | Opus |
-| `deep`, `complex-high` | Fable |
+| `standard` | Opus |
+| `deep` | Fable |
 
-When classification fails, it uses `complex` on Opus. See [docs/routing.md](docs/routing.md) for the full tier table, the classifier, and the dataset log.
+When classification fails, it uses `standard` on Opus. See [docs/routing.md](docs/routing.md) for the full tier table, the classifier, and the dataset log.
 
 ### Agents
 

@@ -3,7 +3,7 @@
  * chosen model for the rest of the session so the prompt cache is never invalidated by routing.
  * The one exception is a quick (question-only) session, which classifies each new user message
  * until one needs more than Sonnet.
- * The same classification sets the thinking level, until the user picks another one in pi.
+ * Each tier runs at its fixed thinking level, until the user picks another one in pi.
  *
  * The classifier is Claude Haiku through the logged-in `claude` CLI, so it draws on subscription limits
  * and takes about 4 s. When it cannot answer, the session uses FALLBACK_TIER and says so once.
@@ -18,46 +18,42 @@ import type { Api, Message, Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { PLAN_FIRST } from "./handoff.ts";
 
-// Tier -> physical model. Opus is the default; deep work, and complex work the classifier rates xhigh, run on Fable
-// at medium thinking; questions that change no code run on Sonnet at medium. GPT stays in subagents
-// (deep-worker, reviewers).
+// Tier -> physical model. Opus at high thinking is the default; deep work runs on Fable at medium; questions that
+// change no code run on Sonnet at medium. GPT stays in subagents (deep-worker, reviewers).
 // Claude goes through pi-claude-cli (the logged-in `claude` CLI) so it draws on subscription limits, not extra usage.
 // An id ending in `-*` means the newest version of that family the provider lists (see resolveModel).
-// ponytail: a Fable session stays on Fable for good; point deep and complex-high at Opus if Fable's allowance runs short.
+// ponytail: a Fable session stays on Fable for good; point deep at Opus if Fable's allowance runs short.
 const TIERS = {
 	// Not sticky: a Q&A opener often turns into work, so each new user message is classified again until
 	// another tier wins. Moving to Opus costs one cache miss, which a short Q&A history makes cheap.
 	quick: { provider: "pi-claude-cli", id: "claude-sonnet-*", thinking: "medium" },
-	standard: { provider: "pi-claude-cli", id: "claude-opus-*" },
-	complex: { provider: "pi-claude-cli", id: "claude-opus-*", xhigh: "complex-high" },
+	// ponytail: fixed high, since Haiku's effort was almost always medium or high with no sign which helped; per-request effort needs evidence first.
+	standard: { provider: "pi-claude-cli", id: "claude-opus-*", thinking: "high" },
 	deep: { provider: "pi-claude-cli", id: "claude-fable-*", thinking: "medium" },
-	// Not offered to the classifier: reached only through complex's `xhigh`, and run at medium thinking.
-	"complex-high": { provider: "pi-claude-cli", id: "claude-fable-*", thinking: "medium" },
 } as const;
 type Tier = keyof typeof TIERS;
-const FALLBACK_TIER: Tier = "complex";
+const FALLBACK_TIER: Tier = "standard";
+const LEGACY_TIERS: Record<string, Tier> = { complex: "standard", "complex-high": "deep" }; // sessions saved before the 3-tier router
 
 const MAX_PROMPT_CHARS = 16_000;
-const CLASSIFIER_TIERS = ["quick", "standard", "complex", "deep"] as const; // complex-high is reached only through complex's xhigh
-const EFFORTS = ["low", "medium", "high", "xhigh"] as const;
 // ponytail: fixed timeout, about 8x Haiku's p50 of 3.8 s; past it the session takes FALLBACK_TIER instead of waiting.
 const CLASSIFY_TIMEOUT_MS = 30_000;
-// Validated on 30 held-out hand-labelled prompts (28/30); change it only against the dataset log.
-const SYSTEM = `You route a coding agent's user request to a model. Answer with the tier and thinking effort.
+// The 28/30 on 30 held-out hand-labelled prompts was measured on the previous four-tier prompt; check this prompt
+// against the dataset log before tuning it. Exported, like SCHEMA, only so bench/router-eval.ts sends the exact prompt.
+export const SYSTEM = `You route a coding agent's user request to a model. Answer with the tier.
 Tiers:
 - quick: a greeting, or a question answerable from general knowledge or the conversation alone, with no need to read code, logs, or files, run commands, or change anything.
-- standard: ordinary features, fixes, reviews, or docs; also short follow-ups that tell the agent to carry out or continue work ("진행해", "수정해봐", "1번 진행해봐").
-- complex: subtle design, cross-cutting refactors, hard debugging, or investigating why something is wrong, missing, or not behaving as specified.
-- deep: logic-heavy algorithms, backend internals, or math with a clear goal.
-Effort: low = trivial; medium = routine; high = several steps, files, or tradeoffs; xhigh = subtle correctness, novel algorithms, high-stakes design.
+- standard: single features, fixes, ordinary debugging, reviews, docs, and investigating why something is wrong, missing, or not behaving as specified (e.g. checking a session or log); also short follow-ups that tell the agent to carry out or continue work ("진행해", "수정해봐", "1번 진행해봐").
+- deep: work spanning many files or modules (large refactors, architecture changes, migrations), performance improvements, debugging concurrency, state, or intermittent failures, security, logic-heavy algorithms, subtle correctness, high-stakes design, math, or backend internals.
 Requests are often in Korean. Questions that ask the agent to check, inspect, or find a cause ("체크해봐", "왜 안나와?", "원인 파악") are investigations, not quick.`;
-const SCHEMA = JSON.stringify({ type: "object", properties: { tier: { enum: CLASSIFIER_TIERS }, effort: { enum: EFFORTS } }, required: ["tier", "effort"] });
+export const SCHEMA = JSON.stringify({ type: "object", properties: { tier: { enum: Object.keys(TIERS) } }, required: ["tier"] });
 
 interface RouterState {
 	tier: Tier;
 	// The classifier could not answer, so `tier` is FALLBACK_TIER by default rather than by choice.
 	unclassified?: true;
-	// Thinking level the classifier chose, and the user's level at the time; picking another level in pi drops it.
+	// The tier's fixed thinking level from TIERS (not a classifier answer), and the user's level at the time;
+	// picking another level in pi drops it.
 	effort?: ModelRouteRequest["thinkingLevel"];
 	userLevel?: ModelRouteRequest["thinkingLevel"];
 }
@@ -86,11 +82,9 @@ async function classifyRequest(request: ModelRouteRequest<RouterState>): Promise
 		run.child.stdin?.end(latestUserText(request.messages).slice(0, MAX_PROMPT_CHARS));
 		const result = JSON.parse((await run).stdout);
 		const answer = result.is_error ? undefined : result.structured_output;
-		if (!CLASSIFIER_TIERS.includes(answer?.tier) || !EFFORTS.includes(answer?.effort)) return undefined;
-		const t = TIERS[answer.tier as Tier];
-		const tier: Tier = answer.effort === "xhigh" && "xhigh" in t ? t.xhigh : answer.tier;
-		const routed = TIERS[tier];
-		return { tier, effort: "thinking" in routed ? routed.thinking : answer.effort, userLevel: request.thinkingLevel };
+		if (typeof answer?.tier !== "string" || !Object.hasOwn(TIERS, answer.tier)) return undefined;
+		const tier = answer.tier as Tier;
+		return { tier, effort: TIERS[tier].thinking, userLevel: request.thinkingLevel };
 	} catch {
 		return undefined;
 	}
@@ -118,7 +112,8 @@ function resolveModel(ctx: ExtensionContext, provider: string, id: string): Mode
 
 export default function (pi: ExtensionAPI) {
 	const agentDir = process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent");
-	// One JSONL line per routed session, to check the classifier against what the user did. It also covers
+	// One JSONL line per routed session, to check the classifier against what the user did; a line carries the
+	// tier and the thinking level used, no classifier effort. It also covers
 	// subagents, which run without a session file; `session` joins pi's session file otherwise, whose
 	// thinking_level_change and model_change entries show where the user overrode the route. The earlier
 	// classifier's cuts are gone; the file keeps its name for continuity.
@@ -137,7 +132,9 @@ export default function (pi: ExtensionAPI) {
 			if (request.reason === "direct" && request.previous) {
 				return { model: request.previous.model, thinkingLevel: request.previous.thinkingLevel ?? request.thinkingLevel };
 			}
-			const prior = request.state;
+			let prior = request.state;
+			// A session saved before the 3-tier router resumes on its new tier; an unknown tier takes FALLBACK_TIER.
+			if (prior && !Object.hasOwn(TIERS, prior.tier)) prior = { ...prior, tier: Object.hasOwn(LEGACY_TIERS, prior.tier) ? LEGACY_TIERS[prior.tier] : FALLBACK_TIER };
 			const fresh = !prior || (prior.tier === "quick" && request.reason === "user");
 			let state = fresh ? undefined : prior;
 			if (!state) {
@@ -152,7 +149,7 @@ export default function (pi: ExtensionAPI) {
 				if (!classified && ctx.hasUI) {
 					ctx.ui.notify(`router/auto: classifier unavailable, using ${FALLBACK_TIER}`, "warning");
 				}
-				state = classified ?? { tier: FALLBACK_TIER, unclassified: true };
+				state = classified ?? { tier: FALLBACK_TIER, unclassified: true, effort: TIERS[FALLBACK_TIER].thinking, userLevel: request.thinkingLevel };
 				// A thinking level the user picked earlier in this quick session still wins over the classifier's new one.
 				if (prior && (!prior.effort || request.thinkingLevel !== prior.userLevel)) {
 					const { effort: _effort, userLevel: _userLevel, ...rest } = state;
@@ -160,7 +157,10 @@ export default function (pi: ExtensionAPI) {
 				}
 			}
 			// The user picked another thinking level after the classifier chose one; theirs wins for the rest of the session.
-			if (state.effort && request.thinkingLevel !== state.userLevel) state = { tier: state.tier };
+			if (state.effort && request.thinkingLevel !== state.userLevel) {
+				const { effort: _effort, userLevel: _userLevel, ...rest } = state;
+				state = rest;
+			}
 			// footer.ts shows this before the routed model.
 			if (ctx.hasUI) ctx.ui.setStatus("router", tierLabel(state));
 			const { provider, id } = TIERS[state.tier];
@@ -168,15 +168,16 @@ export default function (pi: ExtensionAPI) {
 			if (!model) throw new Error(`router/auto: ${provider}/${id} is not in the model catalog`);
 			if (fresh) {
 				const prompt = latestUserText(request.messages).slice(0, MAX_PROMPT_CHARS);
-				const record = { time: new Date().toISOString(), session: ctx.sessionManager.getSessionId(), mode: ctx.mode, classifier: "haiku", prompt, ...state, model: `${model.provider}/${model.id}`, thinkingLevel: state.effort ?? request.thinkingLevel };
+				const { effort: _effort, ...logged } = state;
+				const record = { time: new Date().toISOString(), session: ctx.sessionManager.getSessionId(), mode: ctx.mode, classifier: "haiku", prompt, ...logged, model: `${model.provider}/${model.id}`, thinkingLevel: state.effort ?? request.thinkingLevel };
 				try {
 					appendFileSync(datasetPath, `${JSON.stringify(record)}\n`);
 				} catch {
 					// a lost dataset line must never block routing
 				}
 			}
-			// Returning the same state object keeps it; a new object is stored on the first request and
-			// when the user overrides the classifier's thinking level.
+			// Returning the same state object keeps it; a new object is stored on the first request, when the
+			// user overrides the tier's thinking level, and when a legacy tier is migrated.
 			return { model, thinkingLevel: state.effort ?? request.thinkingLevel, state };
 		},
 	});
