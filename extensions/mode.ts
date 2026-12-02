@@ -49,6 +49,9 @@ export function verdict(message: AssistantMessage): Verdict {
 	const calls = Array.isArray(message?.content) ? message.content.filter((c) => c.type === "toolCall") : [];
 	const c = calls[0];
 	if ((message?.stopReason === "toolUse" || message?.stopReason === "stop") && calls.length === 1 && c!.name === "verdict" && !c!.argumentsError && valid(c!.arguments)) return c!.arguments as Verdict;
+	// pi-ai returns a provider error (429, quota, 5xx) as a message, not a throw: show it instead of hiding it, cut to
+	// the 300 chars valid() allows so rate() keeps it.
+	if (message?.stopReason === "error" || message?.stopReason === "aborted") return { risk: "high", reason: `classifier failed: ${message.errorMessage || message.stopReason}`.slice(0, 300) };
 	return { risk: "high", reason: "classifier gave no valid verdict" };
 }
 

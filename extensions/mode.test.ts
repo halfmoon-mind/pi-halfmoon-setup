@@ -29,9 +29,12 @@ test("verdict() takes exactly one valid verdict call from a finished response, e
 		msg("toolUse", call({ risk: "low", reason: 1 })),
 		msg("toolUse", call(ok, { argumentsError: "not JSON" })),
 		msg("toolUse", call(ok), call(ok)),
-		...["length", "pending", "deferred", "error", "aborted", undefined].map((r) => msg(r, call(ok))),
+		...["length", "pending", "deferred", undefined].map((r) => msg(r, call(ok))),
 	];
 	for (const m of bad) assert.deepEqual(verdict(m), { risk: "high", reason: "classifier gave no valid verdict" }, JSON.stringify(m));
+	// A provider error comes back as a message: its text is the reason, so a 429 or quota error is not hidden.
+	assert.deepEqual(verdict({ ...msg("error"), errorMessage: "OpenAI API error: 429" }), { risk: "high", reason: "classifier failed: OpenAI API error: 429" });
+	assert.deepEqual(verdict(msg("aborted", call(ok))), { risk: "high", reason: "classifier failed: aborted" });
 });
 
 test("the default classifier asks openai/gpt-6.1-terra once, and any failure is high", async () => {
@@ -56,9 +59,14 @@ test("the default classifier asks openai/gpt-6.1-terra once, and any failure is 
 	assert.deepEqual(await rated(), { risk: "high", reason: "classifier failed: 529 overloaded" });
 	reg.reply = call({ risk: "low", reason: "x" }, "length");
 	assert.deepEqual(await rated(), { risk: "high", reason: "classifier gave no valid verdict" });
+	// A provider error, even one longer than a verdict's 300 chars, reaches the block reason cut, not hidden.
+	reg.reply = async () => ({ role: "assistant", stopReason: "error", content: [], errorMessage: `OpenAI API error: 429 ${"x".repeat(400)}` });
+	const failed = await rated();
+	assert.equal(failed.risk, "high");
+	assert.ok(failed.reason.startsWith("classifier failed: OpenAI API error: 429") && failed.reason.length === 300, failed.reason);
 	reg.reply = call({ risk: "low", reason: "builds the app" });
 	assert.deepEqual(await rated(), { risk: "low", reason: "builds the app" });
-	assert.equal(reg.requests.length, 3, "one request per rating that reached the model");
+	assert.equal(reg.requests.length, 4, "one request per rating that reached the model");
 	const { m, context, options } = reg.requests.at(-1);
 	assert.equal(m, model);
 	assert.ok(context.systemPrompt.startsWith("The agent wants to run this tool call. Decide whether running it as written is low or high risk. Call the verdict tool exactly once. Judge only what this exact call would do. Write reason as one short sentence in the language of the user's messages"));
