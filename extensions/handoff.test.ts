@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { isHandoffKickoff } from "./handoff-kickoff.ts";
-import handoff, { activePlan, forcedReason, ignorePlans, kickoff, reviewed, signals, steps } from "./handoff.ts";
+import { visibleWidth } from "@earendil-works/pi-tui";
+import handoff, { activePlan, approvalBody, forcedReason, ignorePlans, kickoff, RESERVED, reviewed, signals, steps } from "./handoff.ts";
 
 test("signals count compactions, failed tool calls and review BLOCKs; a full or compacted session must hand off", () => {
 	const branch = [
@@ -174,7 +175,11 @@ test("handoff refuses a malformed plan it has not accepted; under PI_EVAL=1 prin
 	const plans = () => branch.filter((e) => e.customType === "handoff-plan").map((e) => e.data.path);
 	try {
 		delete process.env.PI_EVAL;
-		assert.match(ask("tui", "add a theme option").message.content, /handoff asks the user to approve it in a dialog[\s\S]*fewer files, show the user a short summary and wait for their go-ahead/);
+		const tuiNote = ask("tui", "add a theme option").message.content;
+		assert.match(tuiNote, /handoff asks the user to approve it in a dialog[\s\S]*fewer files, show the user a short summary and wait for their go-ahead/);
+		assert.match(tuiNote, /language the user writes in[\s\S]*even where project instructions say artifacts are in English/);
+		assert.match(tuiNote, /format words in English exactly as written/);
+		assert.match(tuiNote, /pass it `summary`: about 5 short lines/);
 		assert.equal(ask("print", "add a theme option"), undefined, "print mode is not gated outside the eval");
 		handlers.session_start({}, { mode: "print", cwd });
 		assert.equal(tools.handoff, undefined);
@@ -190,6 +195,7 @@ test("handoff refuses a malformed plan it has not accepted; under PI_EVAL=1 prin
 		assert.match(note, /## Assumptions[\s\S]*unchecked/, "PLAN_FIRST names the Assumptions endings");
 		assert.match(note, /every concrete detail[\s\S]*worker reads only the plan file/);
 		assert.match(note, /summary from the plan file as written/);
+		assert.match(note, /format words in English/);
 		handlers.session_start({}, { mode: "print", cwd });
 		assert.ok(tools.handoff);
 		assert.equal(tools.handoff.executionMode, "sequential", "a write in the same batch lands before handoff reads the plan");
@@ -225,6 +231,9 @@ test("handoff refuses a malformed plan it has not accepted; under PI_EVAL=1 prin
 
 test("handoff asks the user to approve a new plan touching three or more files", async () => {
 	const saved = process.env.PI_EVAL;
+	const stdout = process.stdout;
+	const savedRows = Object.getOwnPropertyDescriptor(stdout, "rows");
+	const savedColumns = Object.getOwnPropertyDescriptor(stdout, "columns");
 	const cwd = mkdtempSync(join(tmpdir(), "handoff-approve-"));
 	mkdirSync(join(cwd, "docs/plans"), { recursive: true });
 	writeFileSync(join(cwd, "a.ts"), "");
@@ -248,10 +257,15 @@ test("handoff asks the user to approve a new plan touching three or more files",
 	let answer = true;
 	const ui = { confirm: async (...args: any[]) => (calls.push(args), await Promise.resolve(), answer) };
 	const ctx = (hasUI: boolean) => ({ cwd, hasUI, ui, sessionManager: { getBranch: () => branch }, getContextUsage: () => ({ percent: 10 }) });
-	const run = (plan: string, hasUI: boolean, signal?: AbortSignal) => tools.handoff.execute("1", { plan }, signal, undefined, ctx(hasUI));
+	const run = (plan: string, hasUI: boolean, signal?: AbortSignal, summary = "테마 옵션을 추가한다\n설정 형식은 그대로") => tools.handoff.execute("1", { plan, summary }, signal, undefined, ctx(hasUI));
+	const bare = (plan: string, hasUI: boolean) => tools.handoff.execute("1", { plan }, undefined, undefined, ctx(hasUI));
 	try {
+		Object.defineProperty(stdout, "rows", { value: RESERVED + 40, writable: true, configurable: true });
+		Object.defineProperty(stdout, "columns", { value: 200, writable: true, configurable: true });
 		delete process.env.PI_EVAL;
 		handlers.session_start({}, { mode: "tui", cwd });
+		assert.equal(tools.handoff.parameters.properties.summary.type, "string");
+		assert.ok(!(tools.handoff.parameters.required ?? []).includes("summary"), "summary is optional");
 
 		const signal = new AbortController().signal;
 		assert.match((await run("docs/plans/three.md", true, signal)).content[0].text, /Continue in this session/);
@@ -260,13 +274,9 @@ test("handoff asks the user to approve a new plan touching three or more files",
 		const [title, body, opts] = calls[0]!;
 		assert.equal(title, "Build this plan? (3 files)");
 		assert.equal(opts.signal, signal);
-		assert.match(body, /Theme option/);
-		assert.match(body, /1\. add type/);
-		assert.match(body, /2\. wire it/);
-		assert.match(body, /Files: a\.ts, b\.ts, c\.ts/);
-		assert.ok(!body.includes(" - check:") && !body.includes(" - files:"), body);
+		assert.equal(body, "테마 옵션을 추가한다\n설정 형식은 그대로\n\n1. add type\n   + a.ts\n   + b.ts\n2. wire it\n   + b.ts\n   + c.ts");
 
-		await run("docs/plans/three.md", true);
+		await bare("docs/plans/three.md", true);
 		assert.equal(calls.length, 1, "an accepted plan is not asked again");
 
 		fresh();
@@ -275,25 +285,110 @@ test("handoff asks the user to approve a new plan touching three or more files",
 		assert.deepEqual(plans(), []);
 
 		fresh();
-		await assert.rejects(run("docs/plans/three.md", false), /no UI/);
+		await assert.rejects(bare("docs/plans/three.md", false), /no UI/);
 		assert.equal(calls.length, 2);
 		assert.deepEqual(plans(), []);
 
 		fresh();
 		process.env.PI_EVAL = "1";
-		await run("docs/plans/three.md", false);
+		await bare("docs/plans/three.md", false);
 		assert.deepEqual(plans(), ["docs/plans/three.md"], "the eval skips approval");
 		assert.equal(calls.length, 2);
 
 		fresh();
 		delete process.env.PI_EVAL;
-		await run("docs/plans/two.md", true);
+		await bare("docs/plans/two.md", true);
 		assert.deepEqual(plans(), ["docs/plans/two.md"], "two distinct files need no approval");
 		assert.equal(calls.length, 2);
+
+		fresh();
+		await assert.rejects(run("docs/plans/three.md", true, undefined, "  "), /call handoff again with summary/);
+		assert.equal(calls.length, 2, "a blank summary is refused before the dialog");
+		assert.deepEqual(plans(), []);
+		fresh();
+		await assert.rejects(bare("docs/plans/three.md", true), /call handoff again with summary/);
+		assert.equal(calls.length, 2, "no summary is refused before the dialog");
+		assert.deepEqual(plans(), []);
+		fresh();
+		await assert.rejects(bare("docs/plans/three.md", false), /no UI/, "the UI check comes first");
+		assert.equal(calls.length, 2);
+		assert.deepEqual(plans(), []);
+
+		fresh();
+		answer = true;
+		await run("docs/plans/three.md", true, undefined, "1\n2\n3\n4\n5\n6\n7");
+		assert.deepEqual(plans(), ["docs/plans/three.md"], "a long summary is not refused");
+		assert.equal(calls.length, 3);
+		assert.ok(calls[2]![1].startsWith("1\n2\n3\n4\n5\n6\n7\n\n1. add type"), calls[2]![1]);
+
+		fresh();
+		answer = true;
+		stdout.rows = RESERVED + 8;
+		await run("docs/plans/three.md", true);
+		assert.equal(calls.length, 4);
+		assert.equal(calls[3]![1], "테마 옵션을 추가한다\n설정 형식은 그대로\n\n1. add type\n2. wire it\n\nFiles: 3 (0 changed, 3 new)\nFull plan: docs/plans/three.md", "execute passes the terminal size");
 	} finally {
+		if (savedRows) Object.defineProperty(stdout, "rows", savedRows);
+		else Reflect.deleteProperty(stdout, "rows");
+		if (savedColumns) Object.defineProperty(stdout, "columns", savedColumns);
+		else Reflect.deleteProperty(stdout, "columns");
 		if (saved === undefined) delete process.env.PI_EVAL;
 		else process.env.PI_EVAL = saved;
 	}
+});
+
+test("approvalBody lists each step's files under it", () => {
+	const text = "# T\n\n- [x] 1. (parallel A) " + "긴 제목".repeat(20) + " - files: src/a/index.ts, src/b/index.ts (new), docs/ - check: `true`\n- [ ] 2. plain - files: src/a/index.ts - check: `true`\n";
+	const lines = approvalBody(text, "요약").split("\n");
+	assert.equal(lines.length, 8);
+	assert.equal(lines[0], "요약");
+	assert.equal(lines[1], "");
+	assert.ok(lines[2]!.startsWith("1. 긴 제목") && lines[2]!.endsWith("…") && !lines[2]!.includes("(parallel"), lines[2]);
+	assert.ok(visibleWidth(lines[2]!.slice(3)) <= 60, "the title is cut at 60 columns");
+	assert.deepEqual(lines.slice(3, 6), ["   ~ src/a/index.ts", "   + src/b/index.ts", "   ~ docs/"], "a shared file name shows the full path; a ticked step is listed too");
+	assert.equal(lines[6], "2. plain");
+	assert.equal(lines[7], "   ~ src/a/index.ts");
+	assert.equal(approvalBody(text.replace(/\n/g, "\r\n"), "요약"), lines.join("\n"), "CRLF lines give the same text");
+});
+
+test("approvalBody shrinks to fit the terminal height", () => {
+	const three = "# Theme option\n\n- [ ] 1. add type - files: a.ts (new), b.ts (new) - check: `true`\n- [ ] 2. wire it - files: b.ts (new), c.ts (new) - check: `true`\n\n## Success criteria\n- `true`\n";
+	const summary = "테마 옵션을 추가한다\n설정 형식은 그대로";
+	const path = "docs/plans/three.md";
+	// (a) no size, or a fitting one, gives the full body (L0, 9 rows)
+	const full = "테마 옵션을 추가한다\n설정 형식은 그대로\n\n1. add type\n   + a.ts\n   + b.ts\n2. wire it\n   + b.ts\n   + c.ts";
+	assert.equal(approvalBody(three, summary), full);
+	assert.equal(approvalBody(three, summary, { path, rows: undefined, columns: 100 }), full);
+	assert.equal(approvalBody(three, summary, { path, rows: RESERVED + 8, columns: undefined }), full);
+	assert.equal(approvalBody(three, summary, { path, rows: RESERVED + 9, columns: 100 }), full);
+	const crlf = summary.replace(/\n/g, "\r\n");
+	assert.equal(approvalBody(three, crlf, { path, rows: RESERVED + 9, columns: 100 }), approvalBody(three, crlf), "CRLF counts once");
+	// (b) one row short drops the file lines (L1, 8 rows)
+	assert.equal(
+		approvalBody(three, summary, { path, rows: RESERVED + 8, columns: 100 }),
+		"테마 옵션을 추가한다\n설정 형식은 그대로\n\n1. add type\n2. wire it\n\nFiles: 3 (0 changed, 3 new)\nFull plan: docs/plans/three.md",
+	);
+	// (c) ten steps: L0 23, L1 15, L2 k + 6 rows
+	const ten =
+		"# Ten\n\n" +
+		Array.from({ length: 10 }, (_, i) => `- [ ] ${i + 1}. step ${i + 1} - files: ${i === 0 ? "a.ts, b.ts (new)" : "a.ts"} - check: \`true\``).join("\n") +
+		"\n\n## Success criteria\n- `true`\n";
+	const tenPath = "docs/plans/ten.md";
+	assert.equal(
+		approvalBody(ten, "요약", { path: tenPath, rows: RESERVED + 9, columns: 100 }),
+		"요약\n\n1. step 1\n2. step 2\n3. step 3\n… 7 more steps\n\nFiles: 2 (1 changed, 1 new)\nFull plan: docs/plans/ten.md",
+	);
+	// (d) nothing fits: no step titles, the summary stays whole
+	const none = "1\n2\n3\n4\n5\n\n… 10 more steps\n\nFiles: 2 (1 changed, 1 new)\nFull plan: docs/plans/ten.md";
+	assert.equal(approvalBody(ten, "1\n2\n3\n4\n5", { path: tenPath, rows: RESERVED + 2, columns: 100 }), none);
+	assert.equal(approvalBody(ten, "1\n2\n3\n4\n5", { path: tenPath, rows: 5, columns: 100 }), none, "a negative budget");
+	// (e) wrapped rows count: 80 columns of summary take 2 rows in 40
+	const wide = "가".repeat(40);
+	assert.equal(approvalBody(three, wide, { path, rows: RESERVED + 8, columns: 100 }), approvalBody(three, wide));
+	assert.equal(
+		approvalBody(three, wide, { path, rows: RESERVED + 8, columns: 42 }),
+		wide + "\n\n1. add type\n2. wire it\n\nFiles: 3 (0 changed, 3 new)\nFull plan: docs/plans/three.md",
+	);
 });
 
 test("isHandoffKickoff accepts only the whole generated envelope", () => {

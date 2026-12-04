@@ -10,9 +10,9 @@
 
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Text } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, Text, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { gated, lintPlan, parsePlan } from "./checks.ts";
 import { KICKOFF_START, kickoff, PARALLEL, PLAN_BODY } from "./handoff-kickoff.ts";
@@ -108,14 +108,54 @@ export function reviewed(branch: Entry[], path: string): boolean {
 
 export { kickoff };
 
+// Rows the approval dialog takes besides its body: the frame's 10 (border, blank, title, blank, Yes, No, blank,
+// hint, blank, border) + the footer's 2 + 4 spare for statuses and widgets. Holds when the title and the hint
+// are one line each; it does not cover every case.
+export const RESERVED = 16;
+
+/**
+ * The approval dialog's text: the model's summary, then each step's number and title with its files under it (`+` new, `~` changed).
+ * Given the terminal's size, a body taller than it drops the file lines for a count and the plan path, then later steps; the summary stays whole.
+ */
+export function approvalBody(text: string, summary: string, fit?: { path: string; rows?: number; columns?: number }): string {
+	const steps = parsePlan(text).steps;
+	const titles = text.split("\n").flatMap((l) => {
+		const m = l.match(/^\s*[-*] \[( |x|X)\] (\d+)\. /);
+		return m ? [l.slice(m[0].length).split(/ - (?:files|check): /, 1)[0]!.trimEnd()] : [];
+	});
+	const path = (f: string) => f.replace(/ \(new\)$/, "");
+	const name = (p: string) => basename(p) + (p.endsWith("/") ? "/" : "");
+	const paths = [...new Set(steps.flatMap((s) => s.files.map(path)))];
+	const label = (p: string) => (paths.some((o) => o !== p && name(o) === name(p)) ? p : name(p));
+	const heads = steps.map((s, i) => `${s.n}. ${stripTerminalSequences(truncateToWidth((titles[i] ?? "").replace(/^\(parallel [^)]*\)\s*/, ""), 60, "…"))}`);
+	const full = [
+		summary.trim(),
+		steps.map((s, i) => [heads[i], ...s.files.map((f) => `   ${f.endsWith(" (new)") ? "+ " : "~ "}${label(path(f))}`)].join("\n")).join("\n"),
+	].join("\n\n");
+	if (fit?.rows === undefined || fit.columns === undefined) return full;
+	// Count rows as the dialog's Text renders them: tabs as 3 spaces, wrapped inside its padding.
+	const paddingX = Math.min(1, Math.max(0, Math.floor((fit.columns - 1) / 2)));
+	const width = Math.max(1, fit.columns - paddingX * 2);
+	const budget = fit.rows - RESERVED;
+	const fits = (candidate: string) => wrapTextWithAnsi(candidate.replace(/\t/g, "   "), width).length <= budget;
+	if (fits(full)) return full;
+	const added = new Set(steps.flatMap((s) => s.files.filter((f) => f.endsWith(" (new)")).map(path)));
+	const tail = `Files: ${paths.length} (${paths.length - added.size} changed, ${added.size} new)\nFull plan: ${fit.path}`;
+	const shrunk = (k: number) =>
+		[summary.trim(), [...heads.slice(0, k), ...(k < heads.length ? [`… ${heads.length - k} more steps`] : [])].join("\n"), tail].join("\n\n");
+	for (let k = heads.length; k > 0; k--) if (fits(shrunk(k))) return shrunk(k);
+	return shrunk(0);
+}
+
 // Sent beside each user message: as the tool's guidelines the model read them as applying only once a plan
 // existed, and as a system prompt section it overlooked them; next to the request it weighs them.
 export const PLAN_FIRST = [
 	"Before you edit code for this message, decide whether it needs a plan.",
 	"- A quick fix is one change you can state in one sentence with no design choice: a typo, a one-line bug, a rename, a small isolated addition. Build it directly.",
 	"- Any other code change gets a plan before you edit code, even when it fits in one or two files: several requirements, a data or file format change, a migration, or a choice between designs. Read the code (the scout subagent for wide searches; scouts on separate areas run at once in one parallel subagent call), look up outside APIs or docs with web search if you have it, run the planner then plan-reviewer agents on what you found (the subagent tool; find it with tool_search if it is not listed), and write the reviewed plan to docs/plans/<short-name>.md, keeping in its step lines every concrete detail the planner and plan-reviewer drafts name (fields, mappings, cases, values; the reviewer's corrections win), since the worker reads only the plan file: each checkbox step line ends with ``- files: a.ts, b.ts (new) - check: `<command>` ``, and `## Success criteria` has one `` - `<command>` `` line per command. Its `## Assumptions` lines end ` — checked: <file:line>`, ` — agreed: <who, date>` (the user accepted what the code cannot show) or ` — unchecked: <why>`, and handoff refuses an unchecked one.",
+	"- Write the plan's prose (title, step text, assumptions, notes) in the language the user writes in, and ask the planner to draft it in that language, even where project instructions say artifacts are in English. Keep the format words in English exactly as written here, since handoff and the review gate read them: the section headings (`## Plan`, `## Success criteria`, `## Sources`, `## Requirements`, `## Assumptions`), `- files:`, `(new)`, `- check:`, `(parallel A)`, `— checked:`, `— agreed:`, `— unchecked:`, `— src:`, `- step:` and `- out:`. Keep the requirement and assumption IDs (`R1`, `A1`) as they are, and quote source requirements in their original language.",
 	"- When the request rests on documents (a PRD, an API or server spec, Notion or Figma pages), read them yourself and give the plan `## Sources` (one `- <path or URL>` line each) and `## Requirements` before `## Plan`: one `- R1. \"<quote>\" — src: <where> - step: N` line per requirement, quoted, not summarised, ending ` - out: <reason, who agreed>` instead when it is left out. Each error code, allowed format, response field, expiry or retry rule, and Figma icon or button placement is its own line. A Figma value that looks like a component default (its layer still named with the component's placeholder text) is `out: unconfirmed`: ask the user and replace it with a step or `out: <their answer>`, since handoff refuses an unconfirmed requirement. Give the planner each source's path, or for one it cannot open (a URL) its text as you read it, never your summary. If a source cannot be read, tell the user before planning instead of leaving that part for later.",
-	"- If the plan touches three or more files, handoff asks the user to approve it in a dialog (skipped under PI_EVAL=1), so call it without waiting; if the user declines, ask what to change and end your turn. If it changes a stored data format or a public interface with fewer files, show the user a short summary and wait for their go-ahead. Otherwise go straight on. Write that summary from the plan file as written.",
+	"- If the plan touches three or more files, handoff asks the user to approve it in a dialog (skipped under PI_EVAL=1), so call it without waiting and pass it `summary`: about 5 short lines in the language the user writes in, with the goal, what changes, what stays untouched and anything the user must decide; if the user declines, ask what to change and end your turn. If it changes a stored data format or a public interface with fewer files, show the user a short summary and wait for their go-ahead. Otherwise go straight on. Write either summary from the plan file as written.",
 	"- Then call the handoff tool with the plan file; it decides whether the build moves to a new session, and you follow what it returns.",
 	"- While building from a plan, tick each step ([x]) in the plan file once its check passes, call handoff between steps, and do not finish until every success criteria command passes; show their output.",
 ].join("\n");
@@ -149,6 +189,12 @@ export default function (pi: ExtensionAPI) {
 			executionMode: "sequential",
 			parameters: Type.Object({
 				plan: Type.String({ description: "Plan file path, e.g. docs/plans/theme-option.md" }),
+				summary: Type.Optional(
+					Type.String({
+						description:
+							"For a plan touching three or more files: about 5 short lines in the language the user writes in, from the plan file as written: the goal, what changes, what stays untouched, anything the user must decide. Shown to the user in the approval dialog.",
+					}),
+				),
 				newSession: Type.Optional(
 					Type.Boolean({ description: "true when this session is messy: many failed attempts, abandoned approaches, or course corrections from the user" }),
 				),
@@ -167,18 +213,12 @@ export default function (pi: ExtensionAPI) {
 					const files = [...new Set(parsePlan(text).steps.flatMap((s) => s.files.map((f) => f.replace(/ \(new\)$/, ""))))];
 					if (files.length >= 3 && process.env.PI_EVAL !== "1") {
 						if (!ctx.hasUI) throw new Error(`${path} touches ${files.length} files and needs the user's approval, but this session has no UI to ask; do not build it`);
-						const lines = text.split("\n");
-						const body = [
-							lines.find((l) => l.startsWith("# ")),
-							lines
-								.filter((l) => /^\s*[-*] \[[ xX]\] \d+\. /.test(l))
-								.map((l) => l.replace(/ - (files|check): .*$/, "").trim())
-								.join("\n"),
-							`Files: ${files.join(", ")}`,
-						]
-							.filter((p) => p !== undefined)
-							.join("\n\n");
-						const ok = await ctx.ui.confirm(`Build this plan? (${files.length} files)`, body, { signal });
+						const summary = params.summary?.trim() ?? "";
+						if (!summary)
+							throw new Error(
+								`${path} touches ${files.length} files, so the user approves it in a dialog: call handoff again with summary, about 5 short lines in the language the user writes in, from the plan file as written`,
+							);
+						const ok = await ctx.ui.confirm(`Build this plan? (${files.length} files)`, approvalBody(text, summary, { path, rows: process.stdout.rows, columns: process.stdout.columns }), { signal });
 						if (!ok) throw new Error(`The user declined the plan in ${path}: ask the user what to change, then end your turn; do not build it`);
 					}
 				}
