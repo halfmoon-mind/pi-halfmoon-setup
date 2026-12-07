@@ -120,6 +120,9 @@ export default function (pi: ExtensionAPI) {
 			`Default agent scope is "user" (from ${path.join(getAgentDir(), "agents")}).`,
 			`To enable project-local agents in ${CONFIG_DIR_NAME}/agents, set agentScope: "both" (or "project").`,
 		].join(" ") + `\n\nAgents:\n${agentList.join("\n")}`,
+		promptGuidelines: [
+			"Fixed user-facing wording in a report, page or doc you build (guide text, instructions, explanatory notes): have the writer subagent draft it, giving it no user or project data. Tables, numbers, finding lists and other text computed from data are built by code, not the writer.",
+		],
 		parameters: SubagentParams,
 
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {

@@ -181,7 +181,7 @@ When classification fails, it uses `standard` on Opus. See [docs/routing.md](doc
 | `worker` | `pi-claude-cli/claude-opus:high` | Implements the assigned task |
 | `deep-worker` | `openai/gpt-6.2-sol:medium` | Delivers one logic-heavy goal that tests can settle, or replies `ESCALATE` (oh-my-openagent's deep-low lane) |
 | `reviewer` | `openai/gpt-6.2-sol:high` | Reviews code quality and security with a different model family |
-| `writer` | `agy/gemini-4-neon-high` | Drafts and edits documents and copy (listings, intros, cover letters) with Gemini through the Antigravity CLI; a draft for the chat comes back in its reply, without a file |
+| `writer` | `agy/gemini-4-neon-high` | Drafts and edits documents and copy (listings, intros, cover letters) with Gemini through the Antigravity CLI; a draft for the chat comes back in its reply, without a file. When the main model builds a report, page or doc, a system prompt rule (from the `subagent` tool) has it ask writer to draft the fixed user-facing wording (guide text, instructions, explanatory notes), giving it no user or project data; tables, numbers, finding lists and other text computed from data are made by code, not by writer |
 | `doc-reviewer` | `agy/gemini-4-neon-high` | Reviews documents for contradictions, inconsistencies and improvements with Gemini; read-only |
 
 - Claude model names are partial names that pi resolves. Set roles and models in [`agents/`](agents/).

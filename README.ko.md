@@ -181,7 +181,7 @@ Shift+Tab(또는 `/mode`)으로 auto와 plan을 전환합니다. auto에서는 �
 | `worker` | `pi-claude-cli/claude-opus:high` | 할당된 작업을 구현 |
 | `deep-worker` | `openai/gpt-6.2-sol:medium` | 테스트로 확인할 수 있는 논리 중심 목표 하나를 구현하거나 `ESCALATE`로 답함 (oh-my-openagent의 deep-low 레인) |
 | `reviewer` | `openai/gpt-6.2-sol:high` | 다른 모델 계열로 코드 품질과 보안 리뷰 |
-| `writer` | `agy/gemini-4-neon-high` | Antigravity CLI로 Gemini가 문서와 문구(상품 소개, 소개글, 자기소개서)를 쓰고 고침. 채팅용 초안은 파일 없이 답장으로 돌려줌 |
+| `writer` | `agy/gemini-4-neon-high` | Antigravity CLI로 Gemini가 문서와 문구(상품 소개, 소개글, 자기소개서)를 쓰고 고침. 채팅용 초안은 파일 없이 답장으로 돌려줌. 메인 모델이 보고서·페이지·문서를 만들 때는 시스템 프롬프트 규칙(`subagent` 도구가 추가)에 따라 고정 안내문(안내 문구, 지침, 설명) 초안을 writer에게 맡기고, 사용자나 프로젝트 데이터는 넘기지 않음. 표, 수치, 발견 목록처럼 데이터에서 계산한 텍스트는 writer가 아니라 코드가 만듦 |
 | `doc-reviewer` | `agy/gemini-4-neon-high` | Gemini로 문서의 모순·불일치·개선점을 검토, 읽기 전용 |
 
 - Claude 모델명은 pi가 해석하는 부분 이름입니다. 역할과 모델은 [`agents/`](agents/)의 Markdown 파일에서 설정합니다.

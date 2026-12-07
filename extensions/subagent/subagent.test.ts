@@ -111,6 +111,8 @@ test("a chain runs each agent on its own model and hands the previous step's out
 	subagent({ registerTool: (def: any) => (tool = def) } as any);
 	// The model sees each agent's description, so it can delegate without a workflow prompt.
 	assert.match(tool.description, /\n- deep-worker: Delivers one logic-heavy goal/);
+	// pi puts promptGuidelines in the system prompt's rules: fixed wording goes to writer, data-driven text stays in code.
+	assert.match(tool.promptGuidelines.join("\n"), /writer subagent draft it, giving it no user or project data\. Tables, numbers, finding lists/);
 	const ctx = { cwd: dir, model: { provider: "router", id: "auto" }, hasUI: false };
 	const chain = [
 		{ agent: "scout", task: "find the router" },
