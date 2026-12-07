@@ -111,8 +111,15 @@ test("a chain runs each agent on its own model and hands the previous step's out
 	subagent({ registerTool: (def: any) => (tool = def) } as any);
 	// The model sees each agent's description, so it can delegate without a workflow prompt.
 	assert.match(tool.description, /\n- deep-worker: Delivers one logic-heavy goal/);
-	// pi puts promptGuidelines in the system prompt's rules: fixed wording goes to writer, data-driven text stays in code.
-	assert.match(tool.promptGuidelines.join("\n"), /writer subagent draft it, giving it no user or project data\. Tables, numbers, finding lists/);
+	// pi puts promptGuidelines in the system prompt's rules: new prose or rewrites of a paragraph or more go to writer,
+	// never with user data; a sentence or two of fact the main model fixes itself; text computed from data is built by code;
+	// a doc review combines doc-reviewer with the main model's own check against the code.
+	const writerRule =
+		"When writing or rewriting prose for a doc, report or page (a new section, a guide, a paragraph or more, or the fixed wording a generator emits), use the subagent tool with writer to draft it. Name the relevant file paths and give it the non-sensitive facts you verified in the code. Never pass user data, personal information or real records, including through files you ask writer to read or edit. Fix a sentence or two of fact yourself. Tables, numbers, finding lists and other text computed from data are built by code, not the writer.";
+	const docReviewerRule =
+		"When reviewing docs for awkward wording, contradictions or translation mismatches (e.g. README.md vs README.ko.md), use the subagent tool with doc-reviewer and give it the doc files by path, never files holding user data, personal information or real records. Check any claims that need verification against the code yourself, and merge both sets of findings into one report.";
+	assert.ok(tool.promptGuidelines.includes(writerRule));
+	assert.ok(tool.promptGuidelines.includes(docReviewerRule));
 	const ctx = { cwd: dir, model: { provider: "router", id: "auto" }, hasUI: false };
 	const chain = [
 		{ agent: "scout", task: "find the router" },

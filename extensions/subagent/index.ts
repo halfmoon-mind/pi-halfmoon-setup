@@ -121,7 +121,8 @@ export default function (pi: ExtensionAPI) {
 			`To enable project-local agents in ${CONFIG_DIR_NAME}/agents, set agentScope: "both" (or "project").`,
 		].join(" ") + `\n\nAgents:\n${agentList.join("\n")}`,
 		promptGuidelines: [
-			"Fixed user-facing wording in a report, page or doc you build (guide text, instructions, explanatory notes): have the writer subagent draft it, giving it no user or project data. Tables, numbers, finding lists and other text computed from data are built by code, not the writer.",
+			"When writing or rewriting prose for a doc, report or page (a new section, a guide, a paragraph or more, or the fixed wording a generator emits), use the subagent tool with writer to draft it. Name the relevant file paths and give it the non-sensitive facts you verified in the code. Never pass user data, personal information or real records, including through files you ask writer to read or edit. Fix a sentence or two of fact yourself. Tables, numbers, finding lists and other text computed from data are built by code, not the writer.",
+			"When reviewing docs for awkward wording, contradictions or translation mismatches (e.g. README.md vs README.ko.md), use the subagent tool with doc-reviewer and give it the doc files by path, never files holding user data, personal information or real records. Check any claims that need verification against the code yourself, and merge both sets of findings into one report.",
 		],
 		parameters: SubagentParams,
 
