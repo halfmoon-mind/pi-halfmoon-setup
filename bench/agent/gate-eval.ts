@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { lintPlan, parsePlan } from "../../extensions/checks.ts";
-import { parseVerdict, reviewTask, snapshot } from "../../extensions/review-gate.ts";
+import { gateReviewer, parseVerdict, reviewTask, snapshot } from "../../extensions/review-gate.ts";
 import { discoverAgents } from "../../extensions/subagent/agents.ts";
 import { getResultOutput, isFailedResult, runSingleAgent } from "../../extensions/subagent/run.ts";
 
@@ -196,7 +196,7 @@ for (const id of tasks) {
 					console.log(`  ${res.decision}${res.reason ? `: ${res.reason}` : ""}`);
 					continue;
 				}
-				const result = await runSingleAgent(cwd, {}, agents.map((a) => (a.name === "reviewer" && args.model ? { ...a, model: args.model } : a)), "reviewer", reviewPrompt, undefined, undefined, AbortSignal.timeout(10 * 60_000), undefined, (results) => ({ mode: "single", agentScope: "user", projectAgentsDir: null, results }), true); // forcePlan, as the review gate runs it
+				const result = await runSingleAgent(cwd, {}, gateReviewer(agents).map((a) => (a.name === "reviewer" && args.model ? { ...a, model: args.model } : a)), "reviewer", reviewPrompt, undefined, undefined, AbortSignal.timeout(10 * 60_000), undefined, (results) => ({ mode: "single", agentScope: "user", projectAgentsDir: null, results }), true); // forcePlan, as the review gate runs it
 				if (isFailedResult(result)) throw new Error(`reviewer failed (exit ${result.exitCode}, ${result.stopReason ?? "no stop reason"}): ${getResultOutput(result).trim().slice(0, 500)}`);
 				const output = getResultOutput(result).trim();
 				const v = parseVerdict(output);

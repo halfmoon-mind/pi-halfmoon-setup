@@ -26,7 +26,7 @@ test("the package's agents load with their models; user and project agents with 
 		scout: "user user/model",
 		"deep-worker": "user openai/gpt-6.2-sol:medium",
 		planner: "project project/model",
-		"plan-reviewer": "user openai/gpt-6.2-sol:high",
+		"plan-reviewer": "user openai/gpt-6.2-sol:medium",
 		reviewer: "user openai/gpt-6.2-sol:high",
 		worker: "user pi-claude-cli/claude-opus:high",
 		writer: "user agy/gemini-4-neon-high",

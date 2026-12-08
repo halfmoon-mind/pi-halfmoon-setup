@@ -6,10 +6,11 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { test } from "node:test";
 import { seam } from "./checks.ts";
-import reviewGate, { checkDecision, DECISION, decisionSkip, decisionTask, GAPS, parseVerdict, reviewNotes, reviewTask, runLog, snapshot } from "./review-gate.ts";
+import reviewGate, { checkDecision, DECISION, decisionSkip, decisionTask, GAPS, gateReviewer, parseVerdict, REVIEW_TOOL_BUDGET, reviewNotes, reviewTask, runLog, skipReason, skipRules, snapshot } from "./review-gate.ts";
 import { seam as modeSeam } from "./mode.ts";
 
 modeSeam.retryDelaysMs = [0, 0];
+skipRules.maxLines = -1; skipRules.docsOnly = false; // the tests below make one-line changes and expect a review; the skip tests turn these back on
 
 // Waits, up to 30 s, until `ok()` holds.
 const until = async (ok: () => boolean) => {
@@ -1677,4 +1678,215 @@ test("a no-change reply that asks the user something gets one decision check, sh
 test("checkDecision without openai auth makes no call and says why", async () => {
 	const registry = { find: () => ({}), hasConfiguredAuth: () => false, complete: async () => assert.fail("no call") };
 	assert.deepEqual(await checkDecision(registry as any, "task", new AbortController().signal), { error: "no openai/gpt-6.1-terra auth" });
+});
+
+test("gateReviewer: the gate's reviewer runs at medium thinking, the model id kept; other agents and the input untouched", () => {
+	const agent = (name: string, model: string | undefined) => ({ name, description: "d", systemPrompt: "p", source: "user" as const, filePath: `/a/${name}.md`, model });
+	const cases: [string | undefined, string | undefined][] = [
+		["openai/gpt-6.2-sol:high", "openai/gpt-6.2-sol:medium"],
+		["openai/gpt-6.2-sol:xhigh", "openai/gpt-6.2-sol:medium"],
+		["openai/gpt-6.2-sol:max", "openai/gpt-6.2-sol:medium"],
+		["openai/gpt-6.2-sol", "openai/gpt-6.2-sol:medium"],
+		["agy/gemini-4-neon-high", "agy/gemini-4-neon-high"],
+		[undefined, undefined],
+	];
+	for (const [model, expected] of cases) {
+		const reviewer = agent("reviewer", model);
+		const worker = agent("worker", "x/y:high");
+		const input = [worker, reviewer];
+		const out = gateReviewer(input);
+		assert.equal(out.find((a) => a.name === "reviewer")!.model, expected, String(model));
+		assert.equal(out.find((a) => a.name === "worker")!.model, "x/y:high");
+		assert.deepEqual(input, [worker, reviewer]);
+		assert.equal(reviewer.model, model, "the original reviewer is not changed");
+	}
+});
+
+test("reviewTask asks for a verdict within the tool-call budget", () => {
+	assert.match(reviewTask({ base: "HEAD", messages: [] as any, since: 0, summary: "" }), /within 12 tool calls[\s\S]*under Unverified/);
+	assert.equal(REVIEW_TOOL_BUDGET, 12);
+});
+
+test("the gate runs a user reviewer.md's model at medium thinking, in plan mode", async () => {
+	const r = await planRound({ mode: "auto", judge: LOW, reviewerMd: "---\nname: reviewer\ndescription: mine\nmodel: openai/gpt-6.2-sol:high\ntools: read, bash\n---\nReview.\n" });
+	assert.equal(r.argv[r.argv.indexOf("--model") + 1], "openai/gpt-6.2-sol:medium", r.argv.join(" "));
+	assert.ok(r.argv.includes("--plan=true"), r.argv.join(" "));
+});
+
+test("skipReason: .md-only, or at most 5 lines added plus removed with new files counted whole; a binary change or an error never skips", () => {
+	Object.assign(skipRules, { maxLines: 5, docsOnly: true });
+	try {
+		const repo = mkdtempSync(join(tmpdir(), "review-gate-skip-"));
+		const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" });
+		const lines = (n: number, tag = "") => Array.from({ length: n }, (_, i) => `${tag}${i + 1}\n`).join("");
+		git("init", "-q");
+		writeFileSync(join(repo, "a.txt"), lines(10));
+		writeFileSync(join(repo, "README.md"), "# r\n");
+		mkdirSync(join(repo, "agents"));
+		writeFileSync(join(repo, "agents/x.md"), "x\n");
+		writeFileSync(join(repo, "c.bin"), Buffer.from([0, 1, 2]));
+		git("add", ".");
+		git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init");
+		const base = git("rev-parse", "HEAD").trim();
+		const reset = () => (git("reset", "--hard", "-q"), git("clean", "-fdq"));
+		const replace = (n: number) => writeFileSync(join(repo, "a.txt"), lines(n, "z") + lines(10).split("\n").slice(n).join("\n"));
+
+		assert.equal(skipReason(repo, base), "small (0 lines)", "no change");
+		git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "e");
+		assert.equal(skipReason(repo, base), "small (0 lines)", "HEAD moved, nothing changed");
+
+		writeFileSync(join(repo, "README.md"), "# r\n" + lines(50));
+		assert.equal(skipReason(repo, base), "docs-only");
+		reset();
+		mkdirSync(join(repo, "docs"));
+		writeFileSync(join(repo, "docs/x.md"), lines(30));
+		assert.equal(skipReason(repo, base), "docs-only", "a new untracked doc");
+		reset();
+
+		writeFileSync(join(repo, "agents/x.md"), "x\n" + lines(50));
+		assert.equal(skipReason(repo, base), undefined, "an agent definition is not a doc");
+		reset();
+		writeFileSync(join(repo, "CLAUDE.md"), lines(30));
+		assert.equal(skipReason(repo, base), undefined, "nor is CLAUDE.md");
+		reset();
+
+		replace(1);
+		assert.equal(skipReason(repo, base), "small (2 lines)");
+		writeFileSync(join(repo, "b.txt"), lines(3));
+		assert.equal(skipReason(repo, base), "small (5 lines)", "a new file counts all its lines");
+		writeFileSync(join(repo, "b.txt"), lines(4));
+		assert.equal(skipReason(repo, base), undefined);
+		reset();
+
+		replace(6);
+		writeFileSync(join(repo, "README.md"), "# s\n");
+		assert.equal(skipReason(repo, base), undefined, "12 lines, not all docs");
+		reset();
+
+		writeFileSync(join(repo, "c.bin"), Buffer.from([0, 9]));
+		assert.equal(skipReason(repo, base), undefined, "a binary change");
+		reset();
+		writeFileSync(join(repo, "d.bin"), Buffer.from([0]));
+		assert.equal(skipReason(repo, base), undefined, "a new binary file");
+		reset();
+
+		writeFileSync(join(repo, "README.md"), lines(50, "m"));
+		writeFileSync(join(repo, "binary.md"), Buffer.from([0x61, 0, 0x0a]));
+		assert.equal(skipReason(repo, base), undefined, "a binary .md, even past the line limit");
+		reset();
+
+		assert.equal(skipReason(repo, "0".repeat(40)), undefined, "a git failure");
+	} finally {
+		Object.assign(skipRules, { maxLines: -1, docsOnly: false });
+	}
+});
+
+test("the gate skips the review of a docs-only or small change, outside a plan, from a clean start, and says so", async () => {
+	const saved = { argv1: process.argv[1], agentDir: process.env.PI_CODING_AGENT_DIR };
+	Object.assign(skipRules, { maxLines: 5, docsOnly: true });
+	try {
+		process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "review-gate-agent-"));
+		mkdirSync(join(process.env.PI_CODING_AGENT_DIR, "agents"));
+		writeFileSync(join(process.env.PI_CODING_AGENT_DIR, "agents", "reviewer.md"), "---\nname: reviewer\ndescription: mine\nmodel: openai/gpt-6.2-sol:high\n---\nReview.\n");
+		const repo = mkdtempSync(join(tmpdir(), "review-gate-skip-gate-"));
+		const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" });
+		const commit = (...args: string[]) => git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c", ...args);
+		const lines = (n: number, tag = "") => Array.from({ length: n }, (_, i) => `${tag}${i + 1}\n`).join("");
+		git("init", "-q");
+		writeFileSync(join(repo, "a.txt"), lines(10));
+		writeFileSync(join(repo, ".gitignore"), "docs/plans/\n"); // plans stay out of git, so a plan alone leaves the start clean
+		git("add", ".");
+		commit();
+
+		const dir = mkdtempSync(join(tmpdir(), "fake-pi-"));
+		const log = join(dir, "argv.log");
+		process.argv[1] = join(dir, "pi.mjs");
+		writeFileSync(
+			process.argv[1],
+			`import { appendFileSync } from "node:fs";
+			appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+			console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "ALLOW: fine" }], stopReason: "stop" } }));`,
+		);
+		const reviews = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l) as string[]) : []);
+
+		const handlers: Record<string, any> = {};
+		const logged: any[] = [];
+		reviewGate({ appendEntry: (customType: string, data: any) => logged.push({ customType, ...data }), on: (event: string, handler: any) => (handlers[event] = handler), registerCommand: () => {} } as any);
+		const notices: string[] = [];
+		const statuses: Record<string, string | undefined> = {};
+		const ui = { theme: { fg: (_c: string, t: string) => t }, setStatus: (key: string, text?: string) => (statuses[key] = text), setWidget: () => {}, notify: (msg: string) => notices.push(msg), onTerminalInput: () => () => {} };
+		const branch: any[] = [];
+		const ctx = { mode: "tui", cwd: repo, ui, sessionManager: { getBranch: () => branch }, hasPendingMessages: () => false };
+		const settle = () => handlers.agent_before_settle({ entries: [], outcome: "completed", context: { llmMessages: [] } }, ctx);
+		const skipped = () => logged.filter((e) => String(e.verdict).startsWith("SKIPPED"));
+
+		// 1. A new README from a clean start: docs-only.
+		handlers.before_agent_start({}, ctx);
+		writeFileSync(join(repo, "README.md"), lines(20));
+		assert.equal(await settle(), undefined);
+		assert.equal(reviews().length, 0);
+		assert.deepEqual(logged.at(-1), { customType: "review-gate", verdict: "SKIPPED: docs-only" });
+		assert.equal(notices.at(-1), "review gate: review skipped: docs-only");
+		assert.match(statuses.review ?? "", /review skipped/);
+
+		// 2. Nothing changed since: no new entry.
+		const count = logged.length;
+		await settle();
+		assert.equal(logged.length, count);
+
+		// 3. The next prompt clears the footer.
+		git("add", ".");
+		commit();
+		handlers.before_agent_start({}, ctx);
+		assert.equal(statuses.review, undefined);
+
+		// 4. One line replaced: small.
+		writeFileSync(join(repo, "a.txt"), "z1\n" + lines(10).split("\n").slice(1).join("\n"));
+		assert.equal(await settle(), undefined);
+		assert.deepEqual(logged.at(-1), { customType: "review-gate", verdict: "SKIPPED: small (2 lines)" });
+
+		// 5. Four more lines in the same prompt: 10 lines since its start, reviewed at medium thinking.
+		writeFileSync(join(repo, "a.txt"), lines(5, "z") + lines(10).split("\n").slice(5).join("\n"));
+		assert.equal(await settle(), undefined);
+		assert.equal(reviews().length, 1);
+		const argv = reviews()[0]!;
+		assert.equal(argv[argv.indexOf("--model") + 1], "openai/gpt-6.2-sol:medium", argv.join(" "));
+		assert.equal(notices.at(-1), "review: fine");
+
+		// 6. A plan's work is reviewed however small.
+		git("checkout", "a.txt");
+		mkdirSync(join(repo, "docs/plans"), { recursive: true });
+		writeFileSync(join(repo, "docs/plans/p.md"), "- [ ] 1. x\n");
+		branch.push({ type: "custom", customType: "handoff-plan", data: { path: "docs/plans/p.md" } });
+		const before6 = skipped().length;
+		handlers.before_agent_start({}, ctx);
+		writeFileSync(join(repo, "a.txt"), "z1\n" + lines(10).split("\n").slice(1).join("\n"));
+		await settle();
+		assert.equal(reviews().length, 2);
+		assert.equal(skipped().length, before6);
+
+		// 7. Outside a plan, a moved HEAD with no change: small (0 lines).
+		branch.length = 0;
+		rmSync(join(repo, "docs/plans/p.md"));
+		git("checkout", "a.txt");
+		handlers.before_agent_start({}, ctx);
+		commit("--allow-empty");
+		assert.equal(await settle(), undefined);
+		assert.deepEqual(logged.at(-1), { customType: "review-gate", verdict: "SKIPPED: small (0 lines)" });
+		assert.equal(reviews().length, 2);
+
+		// 8. A start with uncommitted changes: undoing them is reviewed.
+		writeFileSync(join(repo, "a.txt"), lines(10, "y"));
+		handlers.before_agent_start({}, ctx);
+		git("checkout", "a.txt");
+		const before8 = skipped().length;
+		await settle();
+		assert.equal(reviews().length, 3);
+		assert.equal(skipped().length, before8);
+	} finally {
+		process.argv[1] = saved.argv1!;
+		if (saved.agentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = saved.agentDir;
+		Object.assign(skipRules, { maxLines: -1, docsOnly: false });
+	}
 });

@@ -177,10 +177,10 @@ Shift+Tab(또는 `/mode`)으로 auto와 plan을 전환합니다. auto에서는 �
 |---|---|---|
 | `scout` | `pi-claude-cli/claude-haiku:high` | 코드를 읽고 관련 파일과 핵심 맥락을 정리 |
 | `planner` | `pi-claude-cli/claude-opus:high` | 탐색 결과와 요구사항으로 구현 계획 작성 |
-| `plan-reviewer` | `openai/gpt-6.2-sol:high` | worker가 실행하기 전에 다른 모델 계열로 계획의 막히는 문제를 고침 |
+| `plan-reviewer` | `openai/gpt-6.2-sol:medium` | worker가 실행하기 전에 다른 모델 계열로 계획의 막히는 문제를 고침 |
 | `worker` | `pi-claude-cli/claude-opus:high` | 할당된 작업을 구현 |
 | `deep-worker` | `openai/gpt-6.2-sol:medium` | 테스트로 확인할 수 있는 논리 중심 목표 하나를 구현하거나 `ESCALATE`로 답함 (oh-my-openagent의 deep-low 레인) |
-| `reviewer` | `openai/gpt-6.2-sol:high` | 다른 모델 계열로 코드 품질과 보안 리뷰 |
+| `reviewer` | `openai/gpt-6.2-sol:high` | 다른 모델 계열로 코드 품질과 보안 리뷰; 리뷰 게이트는 thinking `medium` 으로 실행 |
 | `writer` | `agy/gemini-4-neon-high` | Antigravity CLI로 Gemini가 문서와 문구(상품 소개, 소개글, 자기소개서)를 쓰고 고침. 채팅용 초안은 파일 없이 답장으로 돌려줌. 메인 모델이 문단 이상의 글을 새로 쓰거나 다시 쓸 때(새 절, 가이드, 생성기의 고정 문구)는 시스템 프롬프트 규칙(`subagent` 도구가 추가)에 따라 초안을 writer에게 맡기고, 파일 경로와 코드에서 확인한 사실은 넘기되 사용자 데이터, 개인정보, 실데이터는 writer가 읽는 파일을 통해서도 넘기지 않음. 한두 문장의 사실 수정은 메인 모델이 직접 함. 표, 수치, 발견 목록처럼 데이터에서 계산한 텍스트는 writer가 아니라 코드가 만듦 |
 | `doc-reviewer` | `agy/gemini-4-neon-high` | Gemini로 문서의 모순·불일치·개선점을 검토, 읽기 전용. 메인 모델이 어색한 문장, 문서끼리의 모순, 번역 차이를 점검할 때는 시스템 프롬프트 규칙에 따라 doc-reviewer에게 문서 파일 경로를 넘기고(사용자 데이터, 개인정보, 실데이터가 든 파일은 넘기지 않음), 코드 대조는 직접 해서 두 결과를 하나의 보고로 합침 |
 

@@ -4,7 +4,8 @@
 // docs/plans/*.md, no handoff, bash other than plain reads classified with PLAN_RULE. Both: credential paths are not read.
 // The classifier: openai/gpt-6.1-terra rates one tool call low or high from the call, the user's last messages, the latest
 // handoff kickoff (as "plan", not the user's words) and the agent's last tool calls (write/edit text redacted). An overload
-// is retried twice (after 1 s and 2 s), then openai/gpt-6-luna is tried once (completeRetrying).
+// is retried twice (after 1 s and 2 s), then openai/gpt-6-luna is tried once (completeRetrying). Each response is recorded in
+// the session as a `mode-classifier` entry (the model that answered, usage, tool, risk).
 import { randomUUID } from "node:crypto";
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -131,6 +132,11 @@ export function context(ctx: ExtensionContext) {
 	return { user: user.map(cut), plan, calls, delegated: !ctx.hasUI };
 }
 
+// Each classifier response is recorded in the session. The recorder lives on globalThis, set by this file's default function,
+// since review-gate.ts's rateCheck runs classify in its own module instance of this file.
+const RECORD = Symbol.for("pi-halfmoon-setup/mode-classifier");
+type ClassifierEntry = { model: string; usage: unknown; tool: string; risk: Verdict["risk"] };
+
 async function classify(prompt: string, input: object, ctx: ExtensionContext, signal?: AbortSignal, session?: AbortSignal): Promise<Verdict> {
 	const model = ctx.modelRegistry.find("openai", "gpt-6.1-terra");
 	if (!model) throw new Error("openai/gpt-6.1-terra is not in the model registry");
@@ -138,7 +144,12 @@ async function classify(prompt: string, input: object, ctx: ExtensionContext, si
 	const messages = [{ role: "user" as const, content: JSON.stringify(input), timestamp: Date.now() }];
 	const stop = AbortSignal.any([AbortSignal.timeout(30_000), ...[signal, session].filter((s): s is AbortSignal => !!s)]);
 	const options = { reasoningEffort: "low", cacheRetention: "none", sessionId: randomUUID(), maxRetries: 1, signal: stop } as const;
-	return verdict((await completeRetrying(ctx.modelRegistry, model, { systemPrompt: prompt, messages, tools: [VERDICT] }, options)).message);
+	const { message, model: used } = await completeRetrying(ctx.modelRegistry, model, { systemPrompt: prompt, messages, tools: [VERDICT] }, options);
+	const v = verdict(message);
+	try {
+		(globalThis as any)[RECORD]?.({ model: `openai/${used.id}`, usage: message?.usage, tool: String((input as { tool?: unknown }).tool ?? ""), risk: v.risk } satisfies ClassifierEntry);
+	} catch {} // a stale or test pi: recording never changes the verdict
+	return v;
 }
 
 // The mode lives on globalThis: pi loads each extension in its own module instance and reloads them on /new, /resume and /reload.
@@ -405,6 +416,7 @@ export async function rateCheck(command: string, cwd: string, ctx: ExtensionCont
 }
 
 export default function (pi: ExtensionAPI) {
+	(globalThis as any)[RECORD] = (e: ClassifierEntry) => pi.appendEntry("mode-classifier", e);
 	pi.on("tool_call", (event, ctx) => gate(event, ctx));
 	// `--plan=true` when a task follows: the CLI reads a bare `--plan` as taking the next argument.
 	pi.registerFlag("plan", { description: "Start in plan mode", type: "boolean", default: false });

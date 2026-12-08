@@ -177,10 +177,10 @@ When classification fails, it uses `standard` on Opus. See [docs/routing.md](doc
 |---|---|---|
 | `scout` | `pi-claude-cli/claude-haiku:high` | Reads the code and summarizes relevant files and key context |
 | `planner` | `pi-claude-cli/claude-opus:high` | Writes an implementation plan from the exploration and requirements |
-| `plan-reviewer` | `openai/gpt-6.2-sol:high` | Fixes blockers in the plan with a different model family before the worker runs it |
+| `plan-reviewer` | `openai/gpt-6.2-sol:medium` | Fixes blockers in the plan with a different model family before the worker runs it |
 | `worker` | `pi-claude-cli/claude-opus:high` | Implements the assigned task |
 | `deep-worker` | `openai/gpt-6.2-sol:medium` | Delivers one logic-heavy goal that tests can settle, or replies `ESCALATE` (oh-my-openagent's deep-low lane) |
-| `reviewer` | `openai/gpt-6.2-sol:high` | Reviews code quality and security with a different model family |
+| `reviewer` | `openai/gpt-6.2-sol:high` | Reviews code quality and security with a different model family; the review gate runs it at `medium` thinking |
 | `writer` | `agy/gemini-4-neon-high` | Drafts and edits documents and copy (listings, intros, cover letters) with Gemini through the Antigravity CLI; a draft for the chat comes back in its reply, without a file. When the main model is writing or rewriting a paragraph or more of prose (a new section, a guide, the fixed wording a generator emits), a system prompt rule (from the `subagent` tool) has it ask writer to draft it, naming the file paths and the facts it verified in the code, and never passing user data, personal information or real records, not even through the files writer reads; the main model fixes a sentence or two of fact itself, and tables, numbers, finding lists and other text computed from data are made by code, not by writer |
 | `doc-reviewer` | `agy/gemini-4-neon-high` | Reviews documents for contradictions, inconsistencies and improvements with Gemini; read-only. When the main model checks docs for awkward wording, contradictions between docs or translation mismatches, a system prompt rule has it give doc-reviewer the doc file paths (never files holding user data, personal information or real records), check claims against the code itself, and merge both into one report |
 

@@ -183,6 +183,51 @@ test("an overloaded classifier is retried twice on terra, then asked once on gpt
 	}
 });
 
+test("each classifier response is recorded as a mode-classifier entry with the model that answered; a throw records nothing", async () => {
+	const terra = { provider: "openai", id: "gpt-6.1-terra" };
+	const luna = { provider: "openai", id: "gpt-6-luna" };
+	const reg = { replies: [] as (() => Promise<any>)[] };
+	const modelRegistry = {
+		find: (p: string, id: string) => (p !== "openai" ? undefined : id === "gpt-6.1-terra" ? terra : id === "gpt-6-luna" ? luna : undefined),
+		hasConfiguredAuth: (m: unknown) => m === terra || m === luna,
+		complete: async () => {
+			const next = reg.replies.shift();
+			if (!next) throw new Error("unexpected request");
+			return next();
+		},
+	};
+	const ctx = session([], { modelRegistry });
+	const input = { tool: "bash", command: "make", cwd: "/p", mode: "auto", user: ["build it"], plan: "", calls: [], delegated: false };
+	const usage = { input: 10, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 12, cost: { total: 0.001 } };
+	const err = (errorMessage: string) => async () => ({ role: "assistant", stopReason: "error", content: [], errorMessage, usage });
+	const answer = (risk: string) => async () => ({ role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "1", name: "verdict", arguments: { risk, reason: "r" } }], usage });
+	const OVER = "Our servers are currently overloaded. Please try again later.";
+	const rated = (replies: (() => Promise<any>)[]) => ((reg.replies = replies), rate(() => seam.judge(input, ctx)));
+	const entries: any[] = [];
+	const pi = (appendEntry: (customType: string, data: any) => void) =>
+		({ on: () => {}, registerFlag: () => {}, getFlag: () => undefined, registerShortcut: () => {}, registerCommand: () => {}, appendEntry }) as any;
+	try {
+		mode(pi((customType: string, data: any) => entries.push({ customType, ...data })));
+		assert.equal((await rated([answer("low")])).risk, "low");
+		assert.deepEqual(entries, [{ customType: "mode-classifier", model: "openai/gpt-6.1-terra", usage, tool: "bash", risk: "low" }]);
+		assert.equal((await rated([err(OVER), err(OVER), err(OVER), answer("high")])).risk, "high");
+		assert.equal(entries.length, 2);
+		assert.deepEqual(entries[1], { customType: "mode-classifier", model: "openai/gpt-6-luna", usage, tool: "bash", risk: "high" });
+		assert.equal((await rated([err("OpenAI API error: 429")])).risk, "high");
+		assert.equal(entries.length, 3);
+		assert.deepEqual(entries[2], { customType: "mode-classifier", model: "openai/gpt-6.1-terra", usage, tool: "bash", risk: "high" });
+		const thrown = await rated([() => Promise.reject(new Error("boom"))]);
+		assert.match(thrown.reason, /^classifier failed: /);
+		assert.equal(entries.length, 3, "a throw records nothing");
+		mode(pi(() => {
+			throw new Error("stale pi");
+		}));
+		assert.equal((await rated([answer("low")])).risk, "low", "a failing recorder never changes the verdict");
+	} finally {
+		delete (globalThis as any)[Symbol.for("pi-halfmoon-setup/mode-classifier")];
+	}
+});
+
 test("context: the current branch's last 5 user messages and last 10 tool calls, never prose, thinking, outputs or other branches", () => {
 	const big = "A".repeat(3500) + "B".repeat(3500);
 	const branch: any[] = [
