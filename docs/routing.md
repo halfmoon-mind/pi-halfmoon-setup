@@ -6,9 +6,9 @@
 
 | Tier | Model setting | Used for |
 |---|---|---|
-| `quick` | `pi-claude-cli/claude-sonnet-*` | Questions, explanations, and greetings that ask for no code change |
-| `standard` | `pi-claude-cli/claude-opus-*` | Single features, bug fixes, ordinary debugging, reviews, docs, investigations (e.g. checking a session or log). **Default fallback** |
-| `deep` | `pi-claude-cli/claude-fable-*` | Work spanning many files or modules (large refactors, architecture changes, migrations), performance improvements, concurrency/state/intermittent-failure debugging, security, logic-heavy algorithms, subtle correctness, high-stakes design, math, backend internals |
+| `quick` | `pi-claude-cli/claude-sonnet-*` | Greetings, and questions answerable from general knowledge or the conversation without reading code or files |
+| `standard` | `pi-claude-cli/claude-opus-*` | Single features, bug fixes, ordinary debugging, reviews, docs, investigations (e.g. checking a session or log), questions about the project's code, tools or settings, design discussions. **Default fallback** |
+| `deep` | `pi-claude-cli/claude-fable-*` | Work spanning many files or modules (large refactors, architecture changes, migrations), performance improvements, concurrency/state/intermittent-failure debugging, security, logic-heavy algorithms, subtle correctness, high-stakes design, math, backend internals, and planning such work |
 
 The main session never runs on GPT. Opus is the default; a `quick` question runs on Sonnet at `medium` thinking, and each new user message in that session is classified again, so the session moves to Opus or Fable (and stays there) once a message asks for real work. That move costs one prompt-cache miss. `deep` work runs on Fable for the whole session. GPT stays in subagents, where a different model family reviews or takes logic-heavy subtasks. The tier still labels the work in the footer and the dataset log.
 
@@ -30,7 +30,7 @@ and reads the tier from `.structured_output`. The prompt goes on stdin, because 
 
 There are no settings. To skip routing, pick a model with `/model`.
 
-On 30 held-out hand-labelled prompts, Haiku got 28 right against 18 for the previous local classifier, and sent 0 of 20 real work requests to `quick` against its 6 of 20. Haiku's p50 latency was 3.8 s. These were measured on the earlier four-tier prompt; the current prompt has not been re-measured.
+On 30 held-out hand-labelled prompts, Haiku got 28 right against 18 for the previous local classifier, and sent 0 of 20 real work requests to `quick` against its 6 of 20. Haiku's p50 latency was 3.8 s. These were measured on the earlier four-tier prompt. The current prompt was measured on 242 prompts from the dataset log, each labelled from what its session then did: in both of two runs 94% landed in the labelled tier or a tier the label also accepted, against 79% before it sent questions about the project's own code, tools or settings to `standard` (they had gone to `quick`), design discussions to `standard` rather than `deep`, and plans for deep work to `deep`. Standard requests sent to `quick` fell from 36–41 of 197 to 4 and those sent to `deep` from 18–22 to 9, while 15 of 23 deep requests are still found (14–16 before); in exchange, 10–11 of 22 questions answerable from the conversation alone now go to `standard`.
 
 ## Dataset log
 

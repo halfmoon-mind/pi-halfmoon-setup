@@ -38,14 +38,17 @@ const LEGACY_TIERS: Record<string, Tier> = { complex: "standard", "complex-high"
 const MAX_PROMPT_CHARS = 16_000;
 // ponytail: fixed timeout, about 8x Haiku's p50 of 3.8 s; past it the session takes FALLBACK_TIER instead of waiting.
 const CLASSIFY_TIMEOUT_MS = 30_000;
-// The 28/30 on 30 held-out hand-labelled prompts was measured on the previous four-tier prompt; check this prompt
-// against the dataset log before tuning it. Exported, like SCHEMA, only so bench/router-eval.ts sends the exact prompt.
+// On 242 dataset-log prompts labelled from what their sessions then did, two runs put 94% in a labelled tier (79%
+// before the project-question, design and planning lines); score a change the same way before tuning it. Exported, like SCHEMA,
+// only so bench/router-eval.ts sends the exact prompt.
 export const SYSTEM = `You route a coding agent's user request to a model. Answer with the tier.
 Tiers:
 - quick: a greeting, or a question answerable from general knowledge or the conversation alone, with no need to read code, logs, or files, run commands, or change anything.
 - standard: single features, fixes, ordinary debugging, reviews, docs, and investigating why something is wrong, missing, or not behaving as specified (e.g. checking a session or log); also short follow-ups that tell the agent to carry out or continue work ("진행해", "수정해봐", "1번 진행해봐").
 - deep: work spanning many files or modules (large refactors, architecture changes, migrations), performance improvements, debugging concurrency, state, or intermittent failures, security, logic-heavy algorithms, subtle correctness, high-stakes design, math, or backend internals.
-Requests are often in Korean. Questions that ask the agent to check, inspect, or find a cause ("체크해봐", "왜 안나와?", "원인 파악") are investigations, not quick.`;
+Requests are often in Korean. Questions that ask the agent to check, inspect, or find a cause ("체크해봐", "왜 안나와?", "원인 파악") are investigations, not quick.
+A question about this project, its code, tools, or settings (what something means, whether it works that way, whether a change is possible, how to improve it: "이건 무슨 뜻임?", "원래 그런건가?", "가능할까?", "개선방안 뭐가 있을까?") needs the code to answer, so it is standard, not quick.
+Discussing ideas or giving design advice is standard; deep is for carrying out deep work, not for talking about it. Planning work that would itself be deep (a plan for a change across many files or modules, a migration, an architecture change) is deep.`;
 export const SCHEMA = JSON.stringify({ type: "object", properties: { tier: { enum: Object.keys(TIERS) } }, required: ["tier"] });
 
 interface RouterState {
