@@ -155,7 +155,7 @@ pi 입력창에서 프롬프트 명령어 뒤에 작업을 적습니다.
 
 ### 모드
 
-Shift+Tab(또는 `/mode`)으로 auto와 plan을 전환합니다. auto에서는 명백히 무해하지 않은 bash, powershell, write, edit 호출을 실행 전에 `openai/gpt-6.1-terra`가 평가해 위험도가 높은 것을 막고, 여러 번 막힌 뒤에만 사용자에게 묻습니다. plan에서는 write와 edit가 `docs/plans/*.md`에만 되고, handoff는 거부되며, 상태를 바꿀 수 있는 bash는 막힙니다. 두 모드 모두 목록에 있는 자격 증명 경로는 읽지 못하게 합니다. 도구 정책일 뿐 OS 격리는 아닙니다.
+Shift+Tab(또는 `/mode`)으로 auto와 plan을 전환합니다. auto에서는 명백히 무해하지 않은 bash, powershell, write, edit 호출을 실행 전에 `openai/gpt-6.1-terra`가 평가해 위험도가 높은 것을 막고, 여러 번 막힌 뒤나 평가 자체가 실패했을 때만 사용자에게 묻습니다. plan에서는 write와 edit가 `docs/plans/*.md`에만 되고, handoff는 거부되며, 상태를 바꿀 수 있는 bash는 막힙니다. 두 모드 모두 목록에 있는 자격 증명 경로는 읽지 못하게 합니다. 도구 정책일 뿐 OS 격리는 아닙니다.
 
 규칙, OpenAI로 가는 내용, Shift+Tab 설정, 다루지 않는 것은 [모드](docs/modes.ko.md)에 있습니다.
 

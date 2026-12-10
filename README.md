@@ -155,7 +155,7 @@ See [docs/file-reading.md](docs/file-reading.md) for how pages and slides are pi
 
 ### Modes
 
-Shift+Tab (or `/mode`) switches auto and plan. In auto, `openai/gpt-6.1-terra` rates each bash, powershell, write or edit call that is not plainly harmless before it runs and blocks the high-risk ones; you are asked only after repeated blocks. In plan, write and edit work only on `docs/plans/*.md`, handoff is refused, and bash that may change state is blocked. Both refuse reading the listed credential paths. These are tool policies, not OS isolation.
+Shift+Tab (or `/mode`) switches auto and plan. In auto, `openai/gpt-6.1-terra` rates each bash, powershell, write or edit call that is not plainly harmless before it runs and blocks the high-risk ones; you are asked only after repeated blocks, or at once when the rating itself fails. In plan, write and edit work only on `docs/plans/*.md`, handoff is refused, and bash that may change state is blocked. Both refuse reading the listed credential paths. These are tool policies, not OS isolation.
 
 See [docs/modes.md](docs/modes.md) for the rules, what goes to OpenAI, the Shift+Tab setup, and what it does not cover.
 

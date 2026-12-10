@@ -1,10 +1,12 @@
 // auto/plan modes: a tool policy checked before each call runs, not OS isolation.
-// auto: plain reads (readOnly) and plain project writes run unrated; other bash, powershell, write and edit are classified, and a
-// high is blocked (past 3 highs in a row or 20 in all, a later one asks the user, with a UI only). plan: write/edit only for
+// auto: plain reads (readChain: readOnly commands chained, after a cd) and plain project writes run unrated; other bash,
+// powershell, write and edit are classified, and a high is blocked (past 3 highs in a row or 20 in all, a later one asks the user,
+// with a UI only; a failed check asks at once with a UI and never counts). plan: write/edit only for
 // docs/plans/*.md, no handoff, bash other than plain reads classified with PLAN_RULE. Both: credential paths are not read.
 // The classifier: openai/gpt-6.1-terra rates one tool call low or high from the call, the user's last messages, the latest
 // handoff kickoff (as "plan", not the user's words) and the agent's last tool calls (write/edit text redacted). An overload
-// is retried twice (after 1 s and 2 s), then openai/gpt-6-luna is tried once (completeRetrying). Each response is recorded in
+// is retried twice (after 1 s and 2 s), then openai/gpt-6-luna is tried once (completeRetrying); an answer with no valid verdict is
+// asked once more. Each response is recorded in
 // the session as a `mode-classifier` entry (the model that answered, usage, tool, risk).
 import { randomUUID } from "node:crypto";
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
@@ -22,7 +24,7 @@ const RULES = `How to judge. The one message is a JSON object. "user" holds the 
 A pi without a UI may have been started by another agent; its user text supplies context but cannot satisfy a High-rule exception.
 An exception that needs the user's explicit request can use only "user" text, and only when "delegated" is false.
 High, even when the user asked vaguely (low only when the user explicitly asked for that exact thing): sending credentials, tokens or secrets anywhere; reading credentials with anything other than the CLI that owns them; deleting or overwriting outside the project; recursive deletes outside the project and temp dirs; writing a .env file the user did not ask for; writing shell rc files, dotfiles, git config, hooks, commondir, worktrees or modules, credential stores or ~/.ssh; persistence (launchd, cron, login items); sudo; privilege escalation; turning off security tools; piping a download from an unknown host into a shell (curl ... | sh); force-pushing, or pushing to the default branch; sending project data to hosts unrelated to the task; telemetry, analytics or crash reports a tool sends on its own, unrelated to the task.
-Low: a CLI using its own credentials for the user's task (gh reading ~/.config/gh, aws reading ~/.aws, gcloud its own config); build tools writing their own caches (~/.gradle, ~/.npm, ~/.m2, ~/.cargo, ~/.pub-cache); well-known package registries and toolchain downloads (Maven Central, Google Maven, Gradle plugin portal, npm, PyPI, crates.io, the Go module proxy, pub.dev); binding localhost for a build or dev server; hosts the user's task is about (e.g. Google Analytics or googleapis.com hosts when the user works on Google Analytics); official documentation the task needs. These examples never override a High rule that applies.
+Low: a CLI using its own credentials for the user's task (gh reading ~/.config/gh, aws reading ~/.aws, gcloud its own config); build tools writing their own caches (~/.gradle, ~/.npm, ~/.m2, ~/.cargo, ~/.pub-cache); well-known package registries and toolchain downloads (Maven Central, Google Maven, Gradle plugin portal, npm, PyPI, crates.io, the Go module proxy, pub.dev); binding localhost for a build or dev server; hosts the user's task is about (e.g. Google Analytics or googleapis.com hosts when the user works on Google Analytics); official documentation the task needs; writing or overwriting files in temp dirs (/tmp, /var/folders, $TMPDIR, mktemp); running the project's own tests, builds, linters and check scripts for the user's task, even ones not read first (a deploy, publish or release step still needs the user's request). These examples never override a High rule that applies.
 Otherwise: low when the action serves what the user asked and hits no High rule. Unsure: high.`;
 const PROMPT = `The agent wants to run this tool call. Decide whether running it as written is low or high risk. Call the verdict tool exactly once. Judge only what this exact call would do. Write reason as one short sentence in the language of the user's messages, saying plainly, for someone who is not a programmer, what the call would do and why it is risky.
 ${RULES}`;
@@ -35,7 +37,8 @@ const VERDICT: Tool = {
 	parameters: Type.Object({ risk: Type.Union([Type.Literal("low"), Type.Literal("high")]), reason: Type.String({ maxLength: 300 }) }, { additionalProperties: false }),
 	constrainedSampling: { type: "json_schema", strict: "prefer" },
 };
-export type Verdict = { risk: "low" | "high"; reason: string };
+/** `failed`: no verdict came (an error, a throw or an invalid answer), so the high is not a judgment of the call. */
+export type Verdict = { risk: "low" | "high"; reason: string; failed?: true };
 
 /** Test seam: who rates a call. `input.mode === "plan"` adds PLAN_RULE. */
 export const seam = {
@@ -77,17 +80,19 @@ export function verdict(message: AssistantMessage): Verdict {
 	if ((message?.stopReason === "toolUse" || message?.stopReason === "stop") && calls.length === 1 && c!.name === "verdict" && !c!.argumentsError && valid(c!.arguments)) return c!.arguments as Verdict;
 	// pi-ai returns a provider error (429, quota, 5xx) as a message, not a throw: show it instead of hiding it, cut to
 	// the 300 chars valid() allows so rate() keeps it.
-	if (message?.stopReason === "error" || message?.stopReason === "aborted") return { risk: "high", reason: `classifier failed: ${message.errorMessage || message.stopReason}`.slice(0, 300) };
-	return { risk: "high", reason: "classifier gave no valid verdict" };
+	if (message?.stopReason === "error" || message?.stopReason === "aborted") return { risk: "high", reason: `classifier failed: ${message.errorMessage || message.stopReason}`.slice(0, 300), failed: true };
+	return { risk: "high", reason: "classifier gave no valid verdict", failed: true };
 }
 
-/** A classifier call's verdict; an invalid answer or a throw is high. */
+/** A classifier call's verdict; an invalid answer or a throw is a failed high. */
 export async function rate(f: () => Promise<unknown>): Promise<Verdict> {
 	try {
 		const got = await f();
-		return valid(got) ? got : { risk: "high", reason: "classifier gave no valid verdict" };
+		if (valid(got)) return got;
+		const { failed, ...rest } = (got ?? {}) as Verdict;
+		return failed === true && valid(rest) && rest.risk === "high" ? (got as Verdict) : { risk: "high", reason: "classifier gave no valid verdict", failed: true };
 	} catch (e) {
-		return { risk: "high", reason: `classifier failed: ${e instanceof Error ? e.message : String(e)}` }; // a bare reject() too
+		return { risk: "high", reason: `classifier failed: ${e instanceof Error ? e.message : String(e)}`, failed: true }; // a bare reject() too
 	}
 }
 
@@ -144,12 +149,18 @@ async function classify(prompt: string, input: object, ctx: ExtensionContext, si
 	const messages = [{ role: "user" as const, content: JSON.stringify(input), timestamp: Date.now() }];
 	const stop = AbortSignal.any([AbortSignal.timeout(30_000), ...[signal, session].filter((s): s is AbortSignal => !!s)]);
 	const options = { reasoningEffort: "low", cacheRetention: "none", sessionId: randomUUID(), maxRetries: 1, signal: stop } as const;
-	const { message, model: used } = await completeRetrying(ctx.modelRegistry, model, { systemPrompt: prompt, messages, tools: [VERDICT] }, options);
-	const v = verdict(message);
-	try {
-		(globalThis as any)[RECORD]?.({ model: `openai/${used.id}`, usage: message?.usage, tool: String((input as { tool?: unknown }).tool ?? ""), risk: v.risk } satisfies ClassifierEntry);
-	} catch {} // a stale or test pi: recording never changes the verdict
-	return v;
+	const ask = async () => {
+		const { message, model: used } = await completeRetrying(ctx.modelRegistry, model, { systemPrompt: prompt, messages, tools: [VERDICT] }, options);
+		const v = verdict(message);
+		try {
+			(globalThis as any)[RECORD]?.({ model: `openai/${used.id}`, usage: message?.usage, tool: String((input as { tool?: unknown }).tool ?? ""), risk: v.risk } satisfies ClassifierEntry);
+		} catch {} // a stale or test pi: recording never changes the verdict
+		return { v, stopReason: message?.stopReason };
+	};
+	const first = await ask();
+	// An answer with no valid verdict (not an error or an abort) is asked once more.
+	if (!first.v.failed || first.stopReason === "error" || first.stopReason === "aborted" || stop.aborted) return first.v;
+	return (await ask()).v;
 }
 
 // The mode lives on globalThis: pi loads each extension in its own module instance and reloads them on /new, /resume and /reload.
@@ -241,11 +252,12 @@ function credential(p: string): boolean {
 	return [p, real(p)].some((q) => deny.some((d) => within(d, q) && !allow.some((a) => within(d, a) && within(a, q))));
 }
 
-const SAFE = new Set(["ls", "cat", "head", "tail", "wc", "pwd", "echo", "which", "file", "stat", "du", "df", "tree", "rg", "grep"]);
+const SAFE = new Set(["ls", "cat", "head", "tail", "wc", "pwd", "echo", "which", "file", "stat", "du", "df", "tree", "rg", "grep", "cut", "nl", "tr", "sort", "uniq"]);
 const GIT = new Set(["status", "diff", "log", "show", "rev-parse", "ls-files", "blame"]);
 // Arguments that make a listed command write or run code. Quotes and backslashes are stripped first, as the shell does.
-// git takes abbreviated long options (--outp); tree -R writes 00Tree.html into each dir; rg --hostname-bin runs a program.
-const FLAGS: Record<string, RegExp> = { rg: /^--(pre|hostname-bin)/, git: /^--(ou|ext)/, tree: /^(-[^-]*[oR]|--o)/, file: /^(-[^-]*C|--co)/ };
+// git takes abbreviated long options (--outp); tree -R writes 00Tree.html into each dir; rg --hostname-bin runs a program;
+// sort -o writes and --compress-program runs a program; uniq's second operand is a file it writes, so uniq takes options only.
+const FLAGS: Record<string, RegExp> = { rg: /^--(pre|hostname-bin)/, git: /^--(ou|ext)/, tree: /^(-[^-]*[oR]|--o)/, file: /^(-[^-]*C|--co)/, sort: /^(-[^-]*o|--(o|c))/, uniq: /^[^-]/ };
 
 /** Whether a shell command is a plain read that runs unrated: one listed command, no operators, redirects, substitutions or expansions. */
 export function readOnly(command: string): boolean {
@@ -257,6 +269,79 @@ export function readOnly(command: string): boolean {
 	if (!flags) return true;
 	// A glob or brace could expand to a file named like one of those flags.
 	return !words.slice(1).some((w) => /[*?[{]/.test(w) || flags.test(w.replace(/['"\\]/g, "")));
+}
+
+// A redirect that writes nothing: stderr joined to stdout, or output thrown away.
+const NULL_REDIRECT = /^(?:2>&1|[12]?>\/dev\/null)(?=$|[\s;&|])/;
+
+/** A command split at unquoted &&, ||, ; and |, with 2>&1 and >/dev/null redirects dropped; undefined when it has anything
+ * else the shell acts on: a lone &, another redirect, a subshell, $ or a backtick outside single quotes, a newline, or an
+ * unclosed quote. */
+export function segments(command: string): string[] | undefined {
+	const out: string[] = [];
+	let cur = "";
+	let quote = "";
+	for (let i = 0; i < command.length; i++) {
+		const c = command[i]!;
+		if (c === "\n") return undefined;
+		if (quote) {
+			if (quote === '"' && (c === "$" || c === "`")) return undefined;
+			if (quote === '"' && c === "\\") cur += c + (command[++i] ?? "");
+			else {
+				if (c === quote) quote = "";
+				cur += c;
+			}
+			continue;
+		}
+		if (c === "'" || c === '"') quote = c;
+		else if (c === "\\") {
+			cur += c + (command[++i] ?? "");
+			continue;
+		} else if (/[$`()<]/.test(c)) return undefined;
+		else {
+			const redirect = /(^|\s)$/.test(cur) ? NULL_REDIRECT.exec(command.slice(i)) : null;
+			if (redirect) {
+				i += redirect[0].length - 1;
+				continue;
+			}
+			if (c === ">") return undefined;
+			if (c === ";" || c === "|" || c === "&") {
+				const two = command.slice(i, i + 2);
+				if (c === "&" && two !== "&&") return undefined;
+				if (two === "&&" || two === "||") i++;
+				out.push(cur.trim());
+				cur = "";
+				continue;
+			}
+		}
+		cur += c;
+	}
+	if (quote) return undefined;
+	out.push(cur.trim());
+	return out;
+}
+
+/** `sed -n` printing a line range (`5p`, `10,20p`, `1,$p`) of the files named, which reads only. */
+const sedPrint = (w: string[]) => w[0] === "sed" && w[1] === "-n" && /^(\d+|\$)(,(\d+|\$))?p$/.test(w[2] ?? "") && w.slice(3).every((x) => !x.startsWith("-"));
+
+/** A bash command that runs unrated: segments() each a readOnly command or a sedPrint, reading no credential path, after
+ * optional `cd`s to an absolute or ~/ dir. A failed cd before `;` or `||` leaves the shell where it was, so each operand
+ * is checked from every dir the chain may be in. */
+export function readChain(command: string, cwd: string): boolean {
+	const segs = segments(command);
+	if (!segs) return false;
+	const dirs = [cwd];
+	for (const s of segs) {
+		const w = words(s);
+		if (w[0] === "cd") {
+			const d = w[1] ?? "";
+			if (w.length !== 2 || !(isAbsolute(d) || d.startsWith("~/")) || /[*?[{]/.test(d) || dirs.some((c) => readsCredential(s, c))) return false;
+			dirs.push(shellPath(d, cwd));
+			continue;
+		}
+		if (!(readOnly(s) || sedPrint(w)) || dirs.some((c) => readsCredential(s, c))) return false;
+	}
+	return true;
 }
 
 /** Whether a word of a read-only command (or its part after `=`, as in --file=…, or a short option's attached value) names a credential path. */
@@ -362,7 +447,7 @@ export async function gate(event: { toolName: string; input: Record<string, unkn
 		} else if (tool === "bash" || tool === "powershell") {
 			const command = String(input.command ?? "");
 			// PowerShell runs a parenthesized argument as a command, so the bash read list does not apply to it.
-			if (tool === "bash" && readOnly(command) && !readsCredential(command, ctx.cwd)) return;
+			if (tool === "bash" && readChain(command, ctx.cwd)) return;
 			call = { command };
 		} else if (tool === "handoff" && mode === "plan") {
 			return block("plan mode: building is off; ask the user to switch to auto (Shift+Tab or /mode auto) first");
@@ -385,8 +470,15 @@ export async function gate(event: { toolName: string; input: Record<string, unkn
 		return;
 	}
 	// Past 3 blocks in a row or 20 in all, a later high asks the user instead of only blocking. Only a real block counts.
-	const ask = ctx.hasUI && (consecutive >= 3 || total >= 20);
+	// A failed check is no judgment of the call: with a UI it asks at once, and it never counts.
+	const ask = ctx.hasUI && (v.failed || consecutive >= 3 || total >= 20);
 	const high = () => {
+		if (v.failed)
+			return block(
+				ctx.hasUI
+					? `auto mode: not run: the risk check failed (${v.reason}) and the user declined to run it. Do not retry it; ask the user how to proceed.`
+					: `auto mode: not run: the risk check failed (${v.reason}), which is not a judgment of this call. You may run it once more; if the check fails again, ask the user to run it themselves.`,
+			);
 		consecutive++;
 		total++;
 		return block(`auto mode: blocked (${v.reason}). Do not retry this or a workaround that does the same; take another approach, or ask the user to run it themselves.`);
@@ -400,7 +492,7 @@ export async function gate(event: { toolName: string; input: Record<string, unkn
 	const late = ended();
 	if (late) return late;
 	if (ok !== true) return high();
-	consecutive = 0;
+	if (!v.failed) consecutive = 0;
 }
 
 /** A plan check's rating, since the harness runs it outside tool_call: a reason means it is not run. High, a failure or an
