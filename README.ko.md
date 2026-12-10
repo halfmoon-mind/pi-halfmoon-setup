@@ -19,7 +19,7 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-  scout["scout<br/>Haiku"] --> planner["planner<br/>Opus"] --> pr["plan-reviewer<br/>GPT-6.2 Sol"] --> worker["worker<br/>Opus"] --> reviewer["reviewer<br/>GPT-6.2 Sol"]
+  scout["scout<br/>Haiku"] --> planner["planner<br/>Opus"] --> pr["plan-reviewer<br/>Gemini 4 Hydrogen"] --> worker["worker<br/>Opus"] --> reviewer["reviewer<br/>Gemini 4 Hydrogen"]
 ```
 
 **목차:** [주요 기능](#주요-기능) · [빠른 시작](#빠른-시작) · [사용법](#사용법) · [모델 선택](#모델-선택) · [문제 해결](#문제-해결) · [개발](#개발)
@@ -33,7 +33,7 @@ flowchart LR
 | **세션 단위 라우팅** | 메인 세션은 Opus, 빠른 질문은 Sonnet, 대규모·여러 모듈에 걸치거나 논리 중심(`deep`)인 작업은 Fable, Opus는 high thinking |
 | **Haiku 분류기** | Claude Haiku가 `claude` 로그인으로 티어를 고르고, 실패하면 Opus로 진행 |
 | **역할별 서브에이전트** | 탐색·계획·구현·리뷰를 독립된 컨텍스트에서 수행 |
-| **워크플로 명령어** | `/implement`, `/scout-and-plan`, `/implement-and-review`, `/deep` |
+| **워크플로 명령어** | `/implement`, `/scout-and-plan`, `/implement-and-review` |
 | **계획 먼저** | 간단한 수정보다 큰 변경은 리뷰를 거친 계획 파일을 만들고, 세션이 얼마나 찼는지에 따라 새 세션이나 worker 서브에이전트에서 구현 |
 | **리뷰 게이트** | pi가 멈추기 전에 다른 모델 계열이 프롬프트의 변경을 리뷰하고, 막히는 문제는 다시 돌려보냄 |
 | **프롬프트 시간 표시** | 하단 표시줄의 경과 시간, 프롬프트마다의 요약 줄, bash 명령의 평소 소요 시간 ([자세히](#프롬프트-시간-표시)) |
@@ -80,13 +80,15 @@ pi install ~/projects/pi-halfmoon-setup
 
 </details>
 
-### 2. OpenAI 인증
+### 2. OpenAI와 Antigravity 인증
 
-`reviewer`·`plan-reviewer`·`deep-worker` 에이전트와 리뷰 게이트는 `openai` 프로바이더를 씁니다. ChatGPT 구독으로 로그인할 수 있습니다 — `setup.sh`가 `pi auth login openai`로 로그인하며, pi에서 `/login`을 실행해도 됩니다. API 키를 쓰려면:
+auto 모드 분류기와 리뷰 게이트의 판정 추출·결정 점검은 `openai` 프로바이더를 씁니다. ChatGPT 구독으로 로그인할 수 있습니다 — `setup.sh`가 `pi auth login openai`로 로그인하며, pi에서 `/login`을 실행해도 됩니다. API 키를 쓰려면:
 
 ```bash
 export OPENAI_API_KEY="<your-api-key>"
 ```
+
+리뷰 게이트와 `reviewer`·`plan-reviewer`·`writer`·`doc-reviewer` 에이전트는 Antigravity CLI로 Gemini를 씁니다. `agy`를 PATH에 두고 로그인해 두세요.
 
 ### 3. 실행
 
@@ -96,7 +98,7 @@ pi --model router/auto
 
 실행 중에는 `/model`로 `router/auto`를 선택할 수도 있습니다.
 
-시작할 때 이 머신에 없는 것(`claude` CLI나 그 로그인, `openai` 인증, poppler, pandoc, LibreOffice)을 경고하고, 첫 프롬프트 전까지 입력창 위에 워크플로 명령어를 한 줄로 보여 줍니다.
+시작할 때 이 머신에 없는 것(`claude` CLI나 그 로그인, `openai` 인증, `agy`, poppler, pandoc, LibreOffice)을 경고하고, 첫 프롬프트 전까지 입력창 위에 워크플로 명령어를 한 줄로 보여 줍니다.
 
 ### 권장 설정
 
@@ -119,7 +121,6 @@ pi 입력창에서 프롬프트 명령어 뒤에 작업을 적습니다.
 /scout-and-plan 로그인 흐름을 조사하고 세션 만료 처리 개선 계획을 세워줘
 /implement 설정 파일에 테마 옵션을 추가해줘
 /implement-and-review API 응답 파싱 오류를 수정하고 리뷰해줘
-/deep 동시 요청에서도 토큰 버킷 rate limiter가 한도를 지키게 해줘
 ```
 
 | 명령어 | 실행 순서 | 결과 |
@@ -127,9 +128,8 @@ pi 입력창에서 프롬프트 명령어 뒤에 작업을 적습니다.
 | `/scout-and-plan` | scout → planner → plan-reviewer | 코드 탐색과 리뷰를 거친 구현 계획. 구현은 하지 않음 |
 | `/implement` | scout → planner → plan-reviewer → worker | 탐색, 계획, 계획 리뷰를 거쳐 구현 |
 | `/implement-and-review` | worker → reviewer → worker | 구현, 리뷰, Critical 항목 수정 |
-| `/deep` | deep-worker (에스컬레이션 시 → worker) | 논리 중심 목표 하나를 GPT-6.2 Sol로 처리하고, 근거로 정할 수 없는 결정은 worker에게 넘김 |
 
-`/scout-and-plan`, `/implement`, `/implement-and-review`는 `subagent` 도구의 `chain` 모드를 쓰고 `{previous}`로 앞 단계의 출력을 넘깁니다. `/deep`은 `deep-worker`를 한 번 호출하고, 출력이 `ESCALATE:`로 시작하면 `worker`를 호출합니다. 도구는 단일 에이전트(`agent` + `task`)와 병렬 실행(`tasks`)도 지원합니다.
+`/scout-and-plan`, `/implement`, `/implement-and-review`는 `subagent` 도구의 `chain` 모드를 쓰고 `{previous}`로 앞 단계의 출력을 넘깁니다. 도구는 단일 에이전트(`agent` + `task`)와 병렬 실행(`tasks`)도 지원합니다.
 
 접힌 서브에이전트 실행은 에이전트마다 한 줄입니다. 실행 중에는 지금 하는 tool 호출을, 끝나면 답의 첫 줄(실패하면 오류)을, 아직 시작하지 않은 chain 단계는 `waiting`을 보여 줍니다. `Ctrl+O`를 누르면 각 작업, tool 호출, 전체 출력이 보입니다.
 
@@ -177,17 +177,16 @@ Shift+Tab(또는 `/mode`)으로 auto와 plan을 전환합니다. auto에서는 �
 |---|---|---|
 | `scout` | `pi-claude-cli/claude-haiku:high` | 코드를 읽고 관련 파일과 핵심 맥락을 정리 |
 | `planner` | `pi-claude-cli/claude-opus:high` | 탐색 결과와 요구사항으로 구현 계획 작성 |
-| `plan-reviewer` | `openai/gpt-6.2-sol:medium` | worker가 실행하기 전에 다른 모델 계열로 계획의 막히는 문제를 고침 |
-| `worker` | `pi-claude-cli/claude-opus:high` | 할당된 작업을 구현 |
-| `deep-worker` | `openai/gpt-6.2-sol:medium` | 테스트로 확인할 수 있는 논리 중심 목표 하나를 구현하거나 `ESCALATE`로 답함 (oh-my-openagent의 deep-low 레인) |
-| `reviewer` | `openai/gpt-6.2-sol:high` | 다른 모델 계열로 코드 품질과 보안 리뷰; 리뷰 게이트는 thinking `medium` 으로 실행 |
+| `plan-reviewer` | `agy/gemini-4-hydrogen-high` | worker가 실행하기 전에 다른 모델 계열로 계획의 막히는 문제를 고침 |
+| `worker` | `pi-claude-cli/claude-opus:high` | 할당된 작업을 구현. 테스트로 확인할 수 있는 논리 중심 목표도 맡고, 직접 실행한 결과로 증명 |
+| `reviewer` | `agy/gemini-4-hydrogen-high` | 다른 모델 계열로 코드 품질과 보안 리뷰. 명령을 실행하지 않으므로 작업에 `git status`, diff, 저장소 파일 목록을 받음(리뷰 게이트는 프롬프트 시작 시점부터의 diff) |
 | `writer` | `agy/gemini-4-neon-high` | Antigravity CLI로 Gemini가 문서와 문구(상품 소개, 소개글, 자기소개서)를 쓰고 고침. 채팅용 초안은 파일 없이 답장으로 돌려줌. 메인 모델이 문단 이상의 글을 새로 쓰거나 다시 쓸 때(새 절, 가이드, 생성기의 고정 문구)는 시스템 프롬프트 규칙(`subagent` 도구가 추가)에 따라 초안을 writer에게 맡기고, 파일 경로와 코드에서 확인한 사실은 넘기되 사용자 데이터, 개인정보, 실데이터는 writer가 읽는 파일을 통해서도 넘기지 않음. 한두 문장의 사실 수정은 메인 모델이 직접 함. 표, 수치, 발견 목록처럼 데이터에서 계산한 텍스트는 writer가 아니라 코드가 만듦 |
 | `doc-reviewer` | `agy/gemini-4-neon-high` | Gemini로 문서의 모순·불일치·개선점을 검토, 읽기 전용. 메인 모델이 어색한 문장, 문서끼리의 모순, 번역 차이를 점검할 때는 시스템 프롬프트 규칙에 따라 doc-reviewer에게 문서 파일 경로를 넘기고(사용자 데이터, 개인정보, 실데이터가 든 파일은 넘기지 않음), 코드 대조는 직접 해서 두 결과를 하나의 보고로 합침 |
 
 - Claude 모델명은 pi가 해석하는 부분 이름입니다. 역할과 모델은 [`agents/`](agents/)의 Markdown 파일에서 설정합니다.
-- [pi-web-access](https://www.npmjs.com/package/pi-web-access)가 설치되어 있으면(`pi install npm:pi-web-access`) `scout`, `planner`, `plan-reviewer`가 그 `web_search`, `fetch_content`, `get_search_content` 도구를 씁니다. 설치되어 있지 않으면 이 이름들은 무시됩니다. 리뷰 게이트도 쓰는 `reviewer`에는 주지 않습니다. 모드 게이트가 이 도구들을 검사하지 않으므로, 리뷰하는 코드의 프롬프트 인젝션이 어디로든 데이터를 보낼 수 있기 때문입니다.
-- `subagent` 도구가 에이전트 목록과 `description`을 모델에 보여 주므로, 메인 모델이 스스로 위임할 수 있습니다(예: 논리 중심 하위 작업을 `deep-worker`에). 에이전트를 추가한 뒤에는 `/reload`를 실행하세요.
-- 모델이 `agy/<id>`인 에이전트는 `agy -p`로 실행됩니다(agy가 없거나 할당량이 다했거나 실패하면 호출이 실패하고, 메인 모델에게 직접 하라는 안내가 붙습니다. PATH에 `agy`와 agy 로그인이 필요하고, id는 `agy models`에서 확인하며 effort는 id에 포함됩니다. agy 구독 할당량을 씁니다). accept-edits 모드로 돌고, 세션별 설정이 cwd 안에서만 쓰기를 허용하고 셸 명령, URL 실행, MCP 도구, `.git` 쓰기, 자격 증명 경로 읽기를 거부합니다(`tools`에 도구를 적었지만 write와 edit이 없는 에이전트는 쓰기가 전혀 허용되지 않음. 빈 `tools`는 지정하지 않은 것으로 보아 쓰기가 허용됨). 명령이 거부되므로 검색할 수 없어서, 작업에 파일을 직접 적어야 합니다. 읽은 내용은 agy 계정으로 Google에 전송됩니다. 이는 agy 자체의 도구 규칙이지 OS 격리가 아닙니다. plan 모드에서는 거부됩니다. [Antigravity 약관](https://antigravity.google/terms) §6은 다른 하니스에서 agy를 서브에이전트로 호출하는 것을 허용하지만, FAQ에는 여전히 소비자 요금제에서 서드파티 코딩 에이전트 안에 agy를 감싸는 것은 지원하지 않는다고 되어 있습니다.
+- [pi-web-access](https://www.npmjs.com/package/pi-web-access)가 설치되어 있으면(`pi install npm:pi-web-access`) `scout`, `planner`가 그 `web_search`, `fetch_content`, `get_search_content` 도구를 씁니다. 설치되어 있지 않으면 이 이름들은 무시됩니다. `plan-reviewer`에도 적혀 있지만, agy에서 실행되고 agy는 URL 실행을 거부하므로 쓰지 못합니다. 리뷰 게이트도 쓰는 `reviewer`에는 주지 않습니다. 모드 게이트가 이 도구들을 검사하지 않으므로, 리뷰하는 코드의 프롬프트 인젝션이 어디로든 데이터를 보낼 수 있기 때문입니다.
+- `subagent` 도구가 에이전트 목록과 `description`을 모델에 보여 주므로, 메인 모델이 스스로 위임할 수 있습니다(예: 구현 하위 작업을 `worker`에). 에이전트를 추가한 뒤에는 `/reload`를 실행하세요.
+- 모델이 `agy/<id>`인 에이전트는 `agy -p`로 실행됩니다(agy가 없거나 할당량이 다했거나 실패하면 호출이 실패하고, 메인 모델에게 직접 하라는 안내가 붙습니다. PATH에 `agy`와 agy 로그인이 필요하고, id는 `agy models`에서 확인하며 effort는 id에 포함됩니다. agy 구독 할당량을 씁니다). accept-edits 모드로 돌고, 세션별 설정이 cwd 안에서만 쓰기를 허용하고 셸 명령, URL 실행, MCP 도구, `.git` 쓰기, 자격 증명 경로 읽기를 거부합니다(`tools`에 도구를 적었지만 write와 edit이 없는 에이전트는 쓰기가 전혀 허용되지 않음. 빈 `tools`는 지정하지 않은 것으로 보아 쓰기가 허용됨). 명령이 거부되므로 검색할 수 없어서, 작업에 파일을 직접 적어야 합니다. 명령을 시도하면 답 없이 실행이 끝나므로 모든 agy 에이전트에 셸이 없다고 알립니다. agy의 파일 도구는 경로를 알아야 읽는 것 하나뿐이어서, 실행하지 못하는 것 대신 `tools`에 `bash`가 있는 에이전트(`reviewer` 등)에는 cwd의 `git status`와 `git diff HEAD`(diff는 80,000자에서 자름)를, `tools`에 `bash`, `grep`, `find`, `ls` 중 하나가 있는 에이전트(`plan-reviewer` 등)에는 저장소 파일 목록(40,000자를 넘으면 바뀐 파일과 작업에 적힌 경로에 가까운 것부터)을 작업에 넣어 줍니다. 한 번 실행은 15분이 지나면 멈춥니다. agy는 실행마다 대화를 `~/.gemini/antigravity-cli/conversations`에 저장하므로(리뷰 1회에 약 0.6MB, diff와 읽은 코드 포함) `agy conversations clean --older-than 30d`로 오래된 것을 지우세요. 읽은 내용은 agy 계정으로 Google에 전송됩니다. 이는 agy 자체의 도구 규칙이지 OS 격리가 아닙니다. 명령을 허용하면 agy에 터미널 샌드박스 밖 실행을 요청할 수 있고 세션별 설정으로는 이를 막을 수 없어서, 명령은 계속 거부합니다. 쓸 수 있는 에이전트는 plan 모드에서 거부되고, 읽기 전용 에이전트(`plan-reviewer` 등)는 plan 모드에서도 실행됩니다. [Antigravity 약관](https://antigravity.google/terms) §6은 다른 하니스에서 agy를 서브에이전트로 호출하는 것을 허용하지만, FAQ에는 여전히 소비자 요금제에서 서드파티 코딩 에이전트 안에 agy를 감싸는 것은 지원하지 않는다고 되어 있습니다.
 
 **에이전트 범위:**
 
@@ -204,7 +203,8 @@ Shift+Tab(또는 `/mode`)으로 auto와 plan을 전환합니다. auto에서는 �
 | 새 세션마다 `classifier unavailable` 경고 | `claude`가 PATH에 있는지, `claude auth login`이 완료됐는지 |
 | `pi-claude-cli` 프로바이더 로드 실패 | `claude`가 PATH에 있는지, `claude auth login`이 완료됐는지 |
 | `is not in the model catalog` | 선택된 프로바이더가 로드됐는지, pi 모델 카탈로그 |
-| `deep-worker`, 리뷰 단계, 리뷰 게이트의 인증 오류 | `openai` 프로바이더 인증과 해당 모델 접근 권한 |
+| auto 모드가 호출마다 `classifier failed`와 함께 `Auto mode: run this?`를 물어봄 | `openai` 프로바이더 인증과 `gpt-6.1-terra` 접근 권한 |
+| `reviewer`, `plan-reviewer`, 리뷰 게이트가 `Gemini (agy) is unavailable`로 실패 | `agy`가 PATH에 있는지, 로그인했는지, 할당량이 남았는지 |
 | 프로젝트 에이전트가 선택되지 않음 | `agentScope: "both"` 또는 `"project"`를 쓰는지 |
 | PDF를 읽을 때 `pdfinfo not found` | `brew install poppler` 또는 `apt-get install poppler-utils` |
 | .docx를 읽을 때 `pandoc not found` | `brew install pandoc` 또는 `apt-get install pandoc` |

@@ -11,7 +11,7 @@ import { delimiter, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { claudeToken } from "./footer.ts";
 
-const WORKFLOWS = "/scout-and-plan plan · /implement plan → build · /implement-and-review build → review · /deep logic-heavy goal";
+const WORKFLOWS = "/scout-and-plan plan · /implement plan → build · /implement-and-review build → review";
 
 const onPath = (bin: string) => (process.env.PATH ?? "").split(delimiter).some((dir) => dir && existsSync(join(dir, bin)));
 
@@ -21,8 +21,9 @@ export async function missing(ctx: Pick<ExtensionContext, "modelRegistry">, sett
 	if (!onPath("claude")) found.push("claude CLI not found, so no Claude model can run: install Claude Code");
 	else if (!(await claudeToken().then(Boolean, () => false))) found.push("claude CLI is not logged in, so no Claude model can run: claude auth login");
 	if (!ctx.modelRegistry.getProviderAuthStatus("openai").configured) {
-		found.push("openai has no credentials, so the review gate, reviewer, plan-reviewer and deep-worker fail: /login or OPENAI_API_KEY");
+		found.push("openai has no credentials, so auto mode cannot rate calls and asks you about each one: /login or OPENAI_API_KEY");
 	}
+	if (!onPath("agy")) found.push("agy not found, so the review gate leaves changes unreviewed, reviewer, plan-reviewer, writer and doc-reviewer fail, and handoff refuses unreviewed plans: install the Antigravity CLI and sign in");
 	if (!onPath("pdftotext")) found.push("poppler not found, so read cannot open PDFs: brew install poppler");
 	if (!onPath("pandoc")) found.push("pandoc not found, so read cannot open .docx: brew install pandoc");
 	if (!onPath("soffice")) found.push("LibreOffice not found, so read sends .pptx slides without diagrams and shape colors: brew install --cask libreoffice");

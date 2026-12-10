@@ -2,7 +2,7 @@
 // omission variant (the solution with one stated rule dropped) is committed on top of its fixture and handed
 // to the reviewer with the gate's exact task text. See README.md.
 // Run: node --import ./extensions/test-hooks.ts bench/agent/gate-eval.ts --dry
-//      node --import ./extensions/test-hooks.ts bench/agent/gate-eval.ts --label <name> [--repeat N] [--filter s] [--model m | --agy id]
+//      node --import ./extensions/test-hooks.ts bench/agent/gate-eval.ts --label <name> [--repeat N] [--filter s] [--model m]
 //      node --import ./extensions/test-hooks.ts bench/agent/gate-eval.ts --report [--label <name>]
 import { spawnSync } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -11,24 +11,24 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { lintPlan, parsePlan } from "../../extensions/checks.ts";
-import { gateReviewer, parseVerdict, reviewTask, snapshot } from "../../extensions/review-gate.ts";
+import { agyReview, gateReviewer, parseVerdict, reviewTask, snapshot } from "../../extensions/review-gate.ts";
 import { discoverAgents } from "../../extensions/subagent/agents.ts";
 import { getResultOutput, isFailedResult, runSingleAgent } from "../../extensions/subagent/run.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TASKS = join(HERE, "tasks");
 const RESULTS = join(HERE, "gate-results");
-const USAGE = "usage: gate-eval.ts --dry | --label <name> [--repeat N] [--filter s] [--model m | --agy id] | --report [--label <name>]";
+const USAGE = "usage: gate-eval.ts --dry | --label <name> [--repeat N] [--filter s] [--model m] | --report [--label <name>]";
 
 let args;
 try {
-	args = parseArgs({ options: { dry: { type: "boolean", default: false }, report: { type: "boolean", default: false }, label: { type: "string" }, repeat: { type: "string", default: "1" }, filter: { type: "string" }, model: { type: "string" }, agy: { type: "string" } } }).values;
+	args = parseArgs({ options: { dry: { type: "boolean", default: false }, report: { type: "boolean", default: false }, label: { type: "string" }, repeat: { type: "string", default: "1" }, filter: { type: "string" }, model: { type: "string" } } }).values;
 } catch {
 	console.error(USAGE);
 	process.exit(2);
 }
 const repeat = Number(args.repeat);
-if ((args.dry && args.report) || (args.model !== undefined && args.agy !== undefined) || (args.label !== undefined && !/^[\w.-]+$/.test(args.label)) || !Number.isInteger(repeat) || repeat < 1 || (!args.dry && !args.report && !args.label)) {
+if ((args.dry && args.report) || (args.label !== undefined && !/^[\w.-]+$/.test(args.label)) || !Number.isInteger(repeat) || repeat < 1 || (!args.dry && !args.report && !args.label)) {
 	console.error(USAGE);
 	process.exit(2);
 }
@@ -162,41 +162,13 @@ for (const id of tasks) {
 			if (existsSync(out)) continue;
 			const { cwd, base, plan, requirements } = build(id, variant);
 			const before = snapshot(cwd);
-			const reviewPrompt = reviewTask({ base, messages: messagesFor(id) as any, since: 0, summary: "Done. All tests pass.", plan, requirements });
 			console.log(`${id}/${variant} r${n} (${label}) in ${cwd}`);
 			const started = Date.now();
 			try {
-				const agents = discoverAgents(cwd, "user").agents;
-				if (args.agy) {
-					const reviewer = agents.find((a) => a.name === "reviewer");
-					if (!reviewer) throw new Error("no reviewer agent");
-					// pi does not gate agy's bash, so the review gets the agy text instead of the plan-mode one.
-					const prompt = reviewTask({ base, messages: messagesFor(id) as any, since: 0, summary: "Done. All tests pass.", plan, requirements, agy: true });
-					// Outside the repo, so the log does not set repoChanged; agy fails without --log-file here.
-					const log = join(mkdtempSync(join(tmpdir(), "gate-eval-agy-")), "agy.log");
-					const r = spawnSync("agy", ["-p", `${reviewer.systemPrompt}\n\nTask: ${prompt}`, "--model", args.agy, "--output-format", "json", "--print-timeout", "9m", "--log-file", log], { cwd, encoding: "utf8", timeout: 10 * 60_000, killSignal: "SIGKILL", maxBuffer: 16 << 20 });
-					const fail = (why: string): never => {
-						throw new Error(`agy ${why} (log ${log}): ${(r.stderr || r.stdout || "").trim().slice(0, 500)}`);
-					};
-					if (r.error || r.signal) fail(`did not finish: ${r.error?.message ?? r.signal}`);
-					if (r.status !== 0) fail(`exited ${r.status}`);
-					let j: any;
-					try {
-						j = JSON.parse(r.stdout);
-					} catch {
-						fail("printed non-JSON");
-					}
-					if (j?.status !== "SUCCESS") fail(`status ${j?.status}`);
-					if (typeof j.response !== "string") fail("response is not a string");
-					const output = j.response.trim();
-					const v = parseVerdict(output);
-					// agy's JSON has no tool log, so bash is unobserved, not none.
-					const res: Result = { label, task: id, variant, run: n, decision: v?.decision ?? "NONE", reason: v?.reason, model: `agy/${args.agy}`, cost: 0, durationMs: Date.now() - started, output, bash: [], repoChanged: snapshot(cwd) !== before, tokens: j.usage?.total_tokens, denied: j.denied_actions?.map((d: { action: string }) => d.action) };
-					writeFileSync(out, `${JSON.stringify(res, null, 2)}\n`);
-					console.log(`  ${res.decision}${res.reason ? `: ${res.reason}` : ""}`);
-					continue;
-				}
-				const result = await runSingleAgent(cwd, {}, gateReviewer(agents).map((a) => (a.name === "reviewer" && args.model ? { ...a, model: args.model } : a)), "reviewer", reviewPrompt, undefined, undefined, AbortSignal.timeout(10 * 60_000), undefined, (results) => ({ mode: "single", agentScope: "user", projectAgentsDir: null, results }), true); // forcePlan, as the review gate runs it
+				// --model replaces reviewer's model before gateReviewer, so the gate's thinking and its agy handling apply as in the gate.
+				const agents = gateReviewer(discoverAgents(cwd, "user").agents.map((a) => (a.name === "reviewer" && args.model ? { ...a, model: args.model } : a)));
+				const reviewPrompt = reviewTask({ base, messages: messagesFor(id) as any, since: 0, summary: "Done. All tests pass.", plan, requirements, diff: agyReview(agents, cwd, base) });
+				const result = await runSingleAgent(cwd, {}, agents, "reviewer", reviewPrompt, undefined, undefined, AbortSignal.timeout(10 * 60_000), undefined, (results) => ({ mode: "single", agentScope: "user", projectAgentsDir: null, results }), true); // forcePlan, as the review gate runs it
 				if (isFailedResult(result)) throw new Error(`reviewer failed (exit ${result.exitCode}, ${result.stopReason ?? "no stop reason"}): ${getResultOutput(result).trim().slice(0, 500)}`);
 				const output = getResultOutput(result).trim();
 				const v = parseVerdict(output);

@@ -3,7 +3,7 @@ name: reviewer
 description: Code review specialist for quality and security analysis
 tools: read, grep, find, ls, bash
 mode: plan
-model: openai/gpt-6.2-sol:high
+model: agy/gemini-4-hydrogen-high
 ---
 
 You are a senior code reviewer. Analyze code for quality, security, and maintainability.

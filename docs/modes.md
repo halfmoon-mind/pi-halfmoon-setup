@@ -34,7 +34,7 @@ For reading and planning. `pi --plan` starts in it.
 
 ## The review gate and plan checks
 
-- The review gate's `reviewer` always runs in plan, whatever its agent file says (a user `reviewer.md` replaces the package's, frontmatter included). Its task tells it not to bypass a denied command and to list what it could not run under `Unverified`.
+- The review gate's `reviewer` always runs in plan, whatever its agent file says (a user `reviewer.md` replaces the package's, frontmatter included). Its task tells it not to bypass a denied command and to list what it could not run under `Unverified`. The package's `reviewer` runs on agy, which runs it with no commands and no writes at all, and gets the diff in its task instead.
 - The checks a handoff plan lists run in the harness, outside the tool gate. In auto each is rated like a bash call at its cwd, with the plan file's text treated as untrusted, and a high, a failure or an abort means it is not run; `sudo`, `git push` and `rm -r` never run. In plan (also after a switch to plan mid-round) none runs, pi says so, and those checks run at the next prompt after you switch to auto.
 
 ## Switching
@@ -50,4 +50,4 @@ For reading and planning. `pi --plan` starts in it.
 - Reads are not checked beyond the direct credential paths above, and other tools are not checked at all: web tools, MCP tools, and the Claude CLI's own WebSearch and WebFetch.
 - Commands you type with `!` or `!!`.
 - pi itself and the extensions it trusts, and the poppler, pandoc and LibreOffice converters `read` runs.
-- The gate eval's `--agy` runs (manual): pi does not gate agy's bash, so its review gets its own text and should use only trusted fixtures.
+- agy agents (`reviewer`, `plan-reviewer`, `writer`, `doc-reviewer`): pi does not rate what they read or write; agy's own per-session rules deny them commands, URLs and MCP tools and allow writes only in the cwd, none for a read-only agent.

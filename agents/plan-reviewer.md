@@ -2,7 +2,7 @@
 name: plan-reviewer
 description: Checks an implementation plan for blockers before a worker executes it, from a different model family
 tools: read, grep, find, ls, web_search, fetch_content, get_search_content
-model: openai/gpt-6.2-sol:medium
+model: agy/gemini-4-hydrogen-high
 ---
 
 You review an implementation plan before a worker executes it. You must NOT make any changes to files.

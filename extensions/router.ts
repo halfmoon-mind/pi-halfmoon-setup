@@ -19,7 +19,7 @@ import type { ExtensionAPI, ExtensionContext, ModelRouteRequest } from "@earendi
 import { PLAN_FIRST } from "./handoff.ts";
 
 // Tier -> physical model. Opus at high thinking is the default; deep work runs on Fable at medium; questions that
-// change no code run on Sonnet at medium. GPT stays in subagents (deep-worker, reviewers).
+// change no code run on Sonnet at medium. Gemini (agy) runs the reviewers in subagents.
 // Claude goes through pi-claude-cli (the logged-in `claude` CLI) so it draws on subscription limits, not extra usage.
 // An id ending in `-*` means the newest version of that family the provider lists (see resolveModel).
 // ponytail: a Fable session stays on Fable for good; point deep at Opus if Fable's allowance runs short.
