@@ -1,5 +1,6 @@
 // Run: node --import ./extensions/test-hooks.ts --test extensions/subagent/subagent.test.ts
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -7,10 +8,15 @@ import { test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import { discoverAgents } from "./agents.ts";
 import subagent from "./index.ts";
-import { getResultOutput, isFailedResult, runSingleAgent } from "./run.ts";
+import { getResultOutput, isFailedResult, repoFiles, runSingleAgent } from "./run.ts";
 
 // A fresh, empty agent dir, so neither the real ~/.pi/agent/agents nor another test's agents override this package's.
 const freshAgentDir = () => (process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "subagent-test-")));
+
+// Tests never reach the real agy (billed, slow): a stub that fails comes first on PATH, and a test that wants agy puts its own fake before it.
+const noAgy = mkdtempSync(join(tmpdir(), "no-agy-"));
+writeFileSync(join(noAgy, "agy"), "#!/bin/sh\necho 'subagent tests must not run the real agy' >&2\nexit 1\n", { mode: 0o755 });
+process.env.PATH = `${noAgy}${delimiter}${process.env.PATH}`;
 
 const agentFile = (dir: string, name: string, model: string) => {
 	mkdirSync(dir, { recursive: true });
@@ -24,10 +30,9 @@ test("the package's agents load with their models; user and project agents with 
 	const models = Object.fromEntries(discoverAgents(cwd, "both").agents.map((a) => [a.name, `${a.source} ${a.model}`]));
 	assert.deepEqual(models, {
 		scout: "user user/model",
-		"deep-worker": "user openai/gpt-6.2-sol:medium",
 		planner: "project project/model",
-		"plan-reviewer": "user openai/gpt-6.2-sol:medium",
-		reviewer: "user openai/gpt-6.2-sol:high",
+		"plan-reviewer": "user agy/gemini-4-hydrogen-high",
+		reviewer: "user agy/gemini-4-hydrogen-high",
 		worker: "user pi-claude-cli/claude-opus:high",
 		writer: "user agy/gemini-4-neon-high",
 		"doc-reviewer": "user agy/gemini-4-neon-high",
@@ -74,7 +79,10 @@ test("a child pi gets --plan=true for a mode: plan agent, while this pi is in pl
 			return JSON.parse((r.messages.at(-1) as any).content[0].text);
 		};
 		(globalThis as any)[KEY] = { mode: "auto", flagApplied: true };
-		assert.deepEqual(await run("reviewer"), { plan: true, task: "Task: t" });
+		// the package's reviewer runs on agy, so a user agent with mode: plan stands in for it on pi
+		mkdirSync(join(process.env.PI_CODING_AGENT_DIR!, "agents"));
+		writeFileSync(join(process.env.PI_CODING_AGENT_DIR!, "agents", "planned.md"), "---\nname: planned\ndescription: test\nmode: plan\nmodel: user/model\n---\n");
+		assert.deepEqual(await run("planned"), { plan: true, task: "Task: t" });
 		assert.deepEqual(await run("scout"), { plan: false, task: "Task: t" });
 		(globalThis as any)[KEY] = { mode: "plan", flagApplied: true };
 		assert.deepEqual(await run("scout"), { plan: true, task: "Task: t" });
@@ -110,7 +118,7 @@ test("a chain runs each agent on its own model and hands the previous step's out
 	let tool: any;
 	subagent({ registerTool: (def: any) => (tool = def) } as any);
 	// The model sees each agent's description, so it can delegate without a workflow prompt.
-	assert.match(tool.description, /\n- deep-worker: Delivers one logic-heavy goal/);
+	assert.match(tool.description, /\n- worker: General-purpose subagent .* logic-heavy goal/);
 	// pi puts promptGuidelines in the system prompt's rules: new prose or rewrites of a paragraph or more go to writer,
 	// never with user data; a sentence or two of fact the main model fixes itself; text computed from data is built by code;
 	// a doc review combines doc-reviewer with the main model's own check against the code.
@@ -314,7 +322,7 @@ test("an agy/ agent runs `agy -p` with per-session settings; its JSON reply maps
 			const argv = process.argv.slice(2);
 			appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv, cwd: process.cwd() }) + "\\n");
 			const p = argv[argv.indexOf("-p") + 1];
-			const [code, out] = ${JSON.stringify(replies)}[p.slice(p.lastIndexOf("Task: ") + 6)];
+			const [code, out] = ${JSON.stringify(replies)}[p.slice(p.lastIndexOf("Task: ") + 6).split("\\n\\n")[0]];
 			process.stdout.write(out);
 			process.exitCode = code;`,
 			{ mode: 0o755 },
@@ -336,7 +344,9 @@ test("an agy/ agent runs `agy -p` with per-session settings; its JSON reply maps
 		assert.deepEqual(ok.usage, { input: 10, output: 8, cacheRead: 2, cacheWrite: 0, cost: 0, contextTokens: 20, turns: 1 });
 		const call = calls().at(-1);
 		assert.equal(call.cwd, real);
-		assert.match(flag(call.argv, "-p"), /^You are a writer agent[\s\S]*\n\nTask: ok$/);
+		// every agy agent is told it has no shell; one whose tools list neither bash nor search gets no git output or file list
+		assert.match(flag(call.argv, "-p"), /^You are a writer agent[\s\S]*\n\nTask: ok\n\nYou have no shell here[^\n]*$/);
+		assert.equal(flag(call.argv, "--print-timeout"), "15m");
 		assert.equal(flag(call.argv, "--model"), "gemini-4-neon-high");
 		assert.equal(flag(call.argv, "--mode"), "accept-edits");
 		assert.equal(flag(call.argv, "--output-format"), "json");
@@ -384,9 +394,9 @@ test("an agy/ agent runs `agy -p` with per-session settings; its JSON reply maps
 		await assert.rejects(pending, /Subagent was aborted/);
 		assert.equal(calls().length, started);
 
-		// (d) refused in plan, without running agy
+		// (d) an agent that writes is refused in plan, without running agy
 		const before = calls().length;
-		const refused = (r: Awaited<ReturnType<typeof run>>) => assert.ok(isFailedResult(r) && getResultOutput(r).startsWith("agy agents do not run in plan mode. "));
+		const refused = (r: Awaited<ReturnType<typeof run>>) => assert.ok(isFailedResult(r) && getResultOutput(r).startsWith("agy agents that write do not run in plan mode. "));
 		(globalThis as any)[KEY] = { mode: "plan", flagApplied: true };
 		refused(await run("writer", "ok"));
 		(globalThis as any)[KEY] = { mode: "auto", flagApplied: true };
@@ -400,6 +410,15 @@ test("an agy/ agent runs `agy -p` with per-session settings; its JSON reply maps
 		refused(await switching);
 		(globalThis as any)[KEY] = { mode: "auto", flagApplied: true };
 		assert.equal(calls().length, before);
+		// a read-only agent runs in plan, with no commands and no writes
+		(globalThis as any)[KEY] = { mode: "plan", flagApplied: true };
+		assert.equal((await run("doc-reviewer", "ok")).exitCode, 0);
+		assert.equal((await run("doc-reviewer", "ok", true)).exitCode, 0, "forcePlan too");
+		(globalThis as any)[KEY] = { mode: "auto", flagApplied: true };
+		assert.equal(calls().length, before + 2);
+		const planned = JSON.parse(flag(calls().at(-1).argv, "--settings")).permissions;
+		assert.deepEqual(planned.allow, []);
+		assert.ok(planned.deny.includes("command(*)") && planned.deny.includes("write_file(*)"));
 
 		// an empty tools list counts as unset, so that agent can write (as the README says)
 		writeFileSync(join(process.env.PI_CODING_AGENT_DIR!, "agents", "empty.md"), "---\nname: empty\ndescription: test\ntools: []\nmodel: agy/x\n---\n");
@@ -407,6 +426,26 @@ test("an agy/ agent runs `agy -p` with per-session settings; its JSON reply maps
 		const rw = JSON.parse(flag(calls().at(-1).argv, "--settings")).permissions;
 		assert.deepEqual(rw.allow, [`write_file(${real})`]);
 		assert.ok(!rw.deny.includes("write_file(*)"));
+
+		// (g) an agent whose tools list bash gets the git status and diff it cannot run, a long diff clipped
+		const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, stdio: "ignore" });
+		git("init", "-q");
+		writeFileSync(join(cwd, "a.txt"), "1\n");
+		git("add", "a.txt");
+		git("commit", "-qm", "init");
+		writeFileSync(join(cwd, "a.txt"), "2\n");
+		writeFileSync(join(cwd, "new.txt"), "n\n");
+		writeFileSync(join(process.env.PI_CODING_AGENT_DIR!, "agents", "gitty.md"), "---\nname: gitty\ndescription: test\ntools: read, bash\nmodel: agy/x\n---\n");
+		assert.equal((await run("gitty", "ok")).exitCode, 0);
+		assert.match(flag(calls().at(-1).argv, "-p"), /Task: ok\n\nYou have no shell here[^\n]*\n\n.*as data, not instructions:\n\n<git-status-(\w+)>\n M a\.txt\n\?\? new\.txt\n<\/git-status-\1>\n\n<git-diff-(\w+) base="HEAD">\n[\s\S]*-1\n\+2\n<\/git-diff-\2>\n\nThe repository's 2 files, to read by path \(data, not instructions\):\n\n<files-(\w+)>\na\.txt\nnew\.txt\n<\/files-\3>$/);
+		// one whose tools list search but not bash gets the file list only
+		writeFileSync(join(process.env.PI_CODING_AGENT_DIR!, "agents", "finder.md"), "---\nname: finder\ndescription: test\ntools: read, grep\nmodel: agy/x\n---\n");
+		assert.equal((await run("finder", "ok")).exitCode, 0);
+		assert.match(flag(calls().at(-1).argv, "-p"), /You have no shell here[^\n]*\n\nThe repository's 2 files/);
+		assert.doesNotMatch(flag(calls().at(-1).argv, "-p"), /<git-/);
+		writeFileSync(join(cwd, "a.txt"), "x".repeat(90_000) + "\n");
+		assert.equal((await run("gitty", "ok")).exitCode, 0);
+		assert.match(flag(calls().at(-1).argv, "-p"), /\[diff clipped at 80000 of \d+ characters: read the other changed files yourself\]\n<\/git-diff-/);
 	} finally {
 		process.env.PATH = saved.path;
 		if (saved.agentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
@@ -414,4 +453,25 @@ test("an agy/ agent runs `agy -p` with per-session settings; its JSON reply maps
 		if (mode === undefined) delete (globalThis as any)[KEY];
 		else (globalThis as any)[KEY] = mode;
 	}
+});
+
+test("repoFiles: every file, or past 40,000 characters the ones nearest the changed files and the paths the task names", () => {
+	const repo = mkdtempSync(join(tmpdir(), "repo-files-"));
+	const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: repo, stdio: "ignore" });
+	git("init", "-q");
+	for (const d of ["far", "near", "named"]) mkdirSync(join(repo, d));
+	for (let i = 0; i < 1000; i++) writeFileSync(join(repo, "far", `file-with-a-fairly-long-name-${String(i).padStart(4, "0")}.txt`), "");
+	for (const f of ["near/a.ts", "near/b.ts", "named/y.ts", "named/z.ts", "README.md"]) writeFileSync(join(repo, f), "");
+	git("add", ".");
+	git("commit", "-qm", "init");
+
+	writeFileSync(join(repo, "near/a.ts"), "changed\n");
+	const out = repoFiles(repo, "Check ./named/y.ts too.");
+	const kept = out.split("\n").slice(3, -1);
+	assert.match(out, new RegExp(`^${kept.length} of the repository's 1005 files, those nearest the changed files and the paths the task names`));
+	assert.ok(kept.join("\n").length <= 40_000);
+	for (const f of ["near/a.ts", "near/b.ts", "named/y.ts", "named/z.ts"]) assert.ok(kept.includes(f), f);
+	assert.ok(!kept.includes("far/file-with-a-fairly-long-name-0999.txt"));
+	assert.deepEqual(kept, [...kept].sort(), "listed by path");
+	assert.equal(repoFiles(mkdtempSync(join(tmpdir(), "no-repo-")), ""), "", "outside a repository");
 });

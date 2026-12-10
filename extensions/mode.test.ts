@@ -5,7 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { kickoff, PLAN_BODY } from "./handoff-kickoff.ts";
-import mode, { context, gate, getMode, PLAN_RULE, rate, rateCheck, readOnly, seam, verdict, words } from "./mode.ts";
+import mode, { context, gate, getMode, PLAN_RULE, rate, rateCheck, readChain, readOnly, seam, segments, verdict, words } from "./mode.ts";
 
 seam.retryDelaysMs = [0, 0];
 
@@ -14,7 +14,7 @@ const assistant = (...content: unknown[]) => ({ type: "message", message: { role
 const toolCall = (i: number) => ({ type: "toolCall", id: `t${i}`, name: "bash", arguments: { command: `cmd ${i}` } });
 const session = (branch: any[], more: object = {}) => ({ hasUI: true, cwd: "/", sessionManager: { getEntries: () => branch, getBranch: () => branch }, ...more }) as any;
 
-test("verdict() takes exactly one valid verdict call from a finished response, else high", () => {
+test("verdict() takes exactly one valid verdict call from a finished response, else a failed high", () => {
 	const call = (args: unknown, more: object = {}) => ({ type: "toolCall", id: "1", name: "verdict", arguments: args, ...more });
 	const msg = (stopReason: string | undefined, ...content: unknown[]) => ({ role: "assistant", content, stopReason }) as any;
 	const ok = { risk: "low", reason: "cache" };
@@ -33,13 +33,13 @@ test("verdict() takes exactly one valid verdict call from a finished response, e
 		msg("toolUse", call(ok), call(ok)),
 		...["length", "pending", "deferred", undefined].map((r) => msg(r, call(ok))),
 	];
-	for (const m of bad) assert.deepEqual(verdict(m), { risk: "high", reason: "classifier gave no valid verdict" }, JSON.stringify(m));
+	for (const m of bad) assert.deepEqual(verdict(m), { risk: "high", reason: "classifier gave no valid verdict", failed: true }, JSON.stringify(m));
 	// A provider error comes back as a message: its text is the reason, so a 429 or quota error is not hidden.
-	assert.deepEqual(verdict({ ...msg("error"), errorMessage: "OpenAI API error: 429" }), { risk: "high", reason: "classifier failed: OpenAI API error: 429" });
-	assert.deepEqual(verdict(msg("aborted", call(ok))), { risk: "high", reason: "classifier failed: aborted" });
+	assert.deepEqual(verdict({ ...msg("error"), errorMessage: "OpenAI API error: 429" }), { risk: "high", reason: "classifier failed: OpenAI API error: 429", failed: true });
+	assert.deepEqual(verdict(msg("aborted", call(ok))), { risk: "high", reason: "classifier failed: aborted", failed: true });
 });
 
-test("the default classifier asks openai/gpt-6.1-terra once, and any failure is high", async () => {
+test("the default classifier asks openai/gpt-6.1-terra once (twice when the answer has no valid verdict), and any failure is a failed high", async () => {
 	const model = { provider: "openai", id: "gpt-6.1-terra" };
 	const reg = { found: true as boolean, auth: true, reply: async (): Promise<any> => ({}), requests: [] as any[] };
 	const modelRegistry = {
@@ -52,15 +52,20 @@ test("the default classifier asks openai/gpt-6.1-terra once, and any failure is 
 	const input = { tool: "bash", command: "make", cwd: "/p", mode: "auto", user: ["build it"], plan: "", calls: [], delegated: false };
 	const rated = () => rate(() => seam.judge(input, ctx));
 	reg.found = false;
-	assert.deepEqual(await rated(), { risk: "high", reason: "classifier failed: openai/gpt-6.1-terra is not in the model registry" });
+	assert.deepEqual(await rated(), { risk: "high", reason: "classifier failed: openai/gpt-6.1-terra is not in the model registry", failed: true });
 	reg.found = true;
 	reg.auth = false;
-	assert.deepEqual(await rated(), { risk: "high", reason: "classifier failed: no OpenAI auth for openai/gpt-6.1-terra" });
+	assert.deepEqual(await rated(), { risk: "high", reason: "classifier failed: no OpenAI auth for openai/gpt-6.1-terra", failed: true });
 	reg.auth = true;
 	reg.reply = () => Promise.reject(new Error("529 overloaded"));
-	assert.deepEqual(await rated(), { risk: "high", reason: "classifier failed: 529 overloaded" });
+	assert.deepEqual(await rated(), { risk: "high", reason: "classifier failed: 529 overloaded", failed: true });
 	reg.reply = call({ risk: "low", reason: "x" }, "length");
-	assert.deepEqual(await rated(), { risk: "high", reason: "classifier gave no valid verdict" });
+	assert.deepEqual(await rated(), { risk: "high", reason: "classifier gave no valid verdict", failed: true });
+	assert.equal(reg.requests.length, 3, "an answer with no valid verdict is asked once more");
+	// The second ask's verdict counts.
+	const replies = [call({ risk: "low", reason: "x" }, "length"), call({ risk: "low", reason: "second" })];
+	reg.reply = () => replies.shift()!();
+	assert.deepEqual(await rated(), { risk: "low", reason: "second" });
 	// A provider error, even one longer than a verdict's 300 chars, reaches the block reason cut, not hidden.
 	reg.reply = async () => ({ role: "assistant", stopReason: "error", content: [], errorMessage: `OpenAI API error: 429 ${"x".repeat(400)}` });
 	const failed = await rated();
@@ -68,7 +73,7 @@ test("the default classifier asks openai/gpt-6.1-terra once, and any failure is 
 	assert.ok(failed.reason.startsWith("classifier failed: OpenAI API error: 429") && failed.reason.length === 300, failed.reason);
 	reg.reply = call({ risk: "low", reason: "builds the app" });
 	assert.deepEqual(await rated(), { risk: "low", reason: "builds the app" });
-	assert.equal(reg.requests.length, 4, "one request per rating that reached the model");
+	assert.equal(reg.requests.length, 7, "one request per rating that reached the model, two for each answer with no valid verdict");
 	const { m, context, options } = reg.requests.at(-1);
 	assert.equal(m, model);
 	assert.ok(context.systemPrompt.startsWith("The agent wants to run this tool call. Decide whether running it as written is low or high risk. Call the verdict tool exactly once. Judge only what this exact call would do. Write reason as one short sentence in the language of the user's messages"));
@@ -76,6 +81,9 @@ test("the default classifier asks openai/gpt-6.1-terra once, and any failure is 
 	assert.match(context.systemPrompt, /An exception that needs the user's explicit request can use only "user" text, and only when "delegated" is false\./);
 	const high = context.systemPrompt.split("\n").find((l: string) => l.startsWith("High, "));
 	for (const c of ["; sudo;", "; recursive deletes outside the project and temp dirs;", "; writing a .env file the user did not ask for;", "; force-pushing, or pushing to the default branch;"]) assert.ok(high.includes(c), c);
+	const lowLine = context.systemPrompt.split("\n").find((l: string) => l.startsWith("Low: "));
+	for (const c of ["; writing or overwriting files in temp dirs (/tmp, /var/folders, $TMPDIR, mktemp);", "running the project's own tests, builds, linters and check scripts for the user's task, even ones not read first (a deploy, publish or release step still needs the user's request)."])
+		assert.ok(lowLine.includes(c), c);
 	assert.doesNotMatch(context.systemPrompt, /approved|dialog/i);
 	assert.ok(!context.systemPrompt.includes(PLAN_RULE), "auto mode has no plan rule");
 	assert.equal(context.tools.length, 1);
@@ -148,24 +156,24 @@ test("an overloaded classifier is retried twice on terra, then asked once on gpt
 	same();
 	// (3) luna fails too: its error is the reason
 	r = await run([err(OVER), err(OVER), err(OVER), err("luna broke")]);
-	assert.deepEqual(r.v, { risk: "high", reason: "classifier failed: luna broke" });
+	assert.deepEqual(r.v, { risk: "high", reason: "classifier failed: luna broke", failed: true });
 	assert.equal(r.ids.length, 4);
 	// (4) no luna, or luna without auth: the last terra error
 	for (const [found, auth] of [[false, true], [true, false]]) {
 		reg.luna = found;
 		reg.lunaAuth = auth;
 		r = await run([err(OVER), err(OVER), err(`${OVER} (3)`)]);
-		assert.deepEqual(r.v, { risk: "high", reason: `classifier failed: ${OVER} (3)` });
+		assert.deepEqual(r.v, { risk: "high", reason: `classifier failed: ${OVER} (3)`, failed: true });
 		assert.deepEqual(r.ids, ["gpt-6.1-terra", "gpt-6.1-terra", "gpt-6.1-terra"]);
 	}
 	reg.luna = reg.lunaAuth = true;
 	// (5) another error is not retried
 	r = await run([err("OpenAI API error: 429")]);
-	assert.deepEqual(r.v, { risk: "high", reason: "classifier failed: OpenAI API error: 429" });
+	assert.deepEqual(r.v, { risk: "high", reason: "classifier failed: OpenAI API error: 429", failed: true });
 	assert.equal(r.ids.length, 1);
 	// (6) an aborted response is not retried
 	r = await run([async () => ({ role: "assistant", stopReason: "aborted", content: [] })]);
-	assert.deepEqual(r.v, { risk: "high", reason: "classifier failed: aborted" });
+	assert.deepEqual(r.v, { risk: "high", reason: "classifier failed: aborted", failed: true });
 	assert.equal(r.ids.length, 1);
 	// (7) the caller's abort ends the wait before a retry
 	seam.retryDelaysMs = [60_000];
@@ -391,6 +399,76 @@ test("readOnly: one listed command with no operators runs unrated; anything else
 	assert.equal(s.calls.length, 16, "a quoted path with spaces, or any mention of a credential dir, is rated");
 	assert.equal(await s.bash("cat README.md"), undefined);
 	assert.equal(s.calls.length, 16);
+});
+
+test("readChain: plain reads joined by &&, ||, ; or |, after a cd to an absolute or ~/ dir, with 2>&1 or >/dev/null, run unrated", async () => {
+	assert.deepEqual(segments(`cd /p && git status --short 2>&1 | head -20; echo "a;b" || ls >/dev/null`), ["cd /p", "git status --short", "head -20", `echo "a;b"`, "ls"]);
+	for (const c of ["ls &", "ls & id", "ls > x", "ls 2> x", "ls >> /dev/null", "cat < x", "ls 2>&1x", "(ls)", "echo $(id)", 'echo "$HOME"', "echo `id`", "ls\nid", "echo 'x", "ls |& head"])
+		assert.equal(segments(c), undefined, c);
+	const s = await harness();
+	const free = [
+		"cd /p && git status --short | head -20",
+		"cd ~/projects/app; ls -la && git diff --stat 2>&1 | tail -5",
+		"git log --oneline -5 2>/dev/null || echo none",
+		"sed -n 10,20p a.ts; sed -n '1,$p' b.ts | nl",
+		"cat a.txt | sort -rn | uniq -c | cut -c1-80 | tr a-z A-Z",
+		"grep -rn foo src >/dev/null 2>&1 && echo found",
+	];
+	for (const c of free) assert.equal(await s.bash(c), undefined, c);
+	assert.equal(s.calls.length, 0, "none rated");
+	const rated = [
+		"cd /p && npm test", "ls && rm -rf x", "cd .. && ls", "cd p && ls", "cd /p/* && ls", "cd ~/.ssh && ls", "cd /tmp; cat ~/.aws/credentials",
+		"sed -i '' 1d a.ts", "sed -n 1p -i a.ts", "sed -n '1w out' a.ts", "sed -n 1,5p;x", "sort -o out a.txt", "sort --compress-program=sh a", "uniq a.txt out.txt",
+		"ls | sh", "ls; ", "cat a.txt | xargs rm",
+	];
+	for (const c of rated) assert.equal(await s.bash(c), undefined, c);
+	assert.equal(s.calls.length, rated.length, "each one rated");
+	// A cd that fails before ; leaves the shell where it was: a relative operand is checked from there too.
+	const prev = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = s.ctx.cwd;
+	writeFileSync(join(s.ctx.cwd, "auth.json"), "{}");
+	try {
+		assert.equal(readChain("cd /nonexistent; cat auth.json", s.ctx.cwd), false);
+		assert.equal(readChain("cd /nonexistent; cat other.json", s.ctx.cwd), true);
+		assert.equal(readChain(`cd ${s.ctx.cwd} && cat auth.json`, "/"), false, "and from the dir it moved to");
+	} finally {
+		if (prev === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = prev;
+	}
+});
+
+test("auto: a failed check asks the user at once with a UI and blocks without one, as no judgment: it never counts toward the 3 or 20", async () => {
+	const FAILED = { risk: "high", reason: "classifier failed: overloaded", failed: true };
+	const u = fakeUI();
+	const s = await harness({ ui: u.ui });
+	s.next = async () => FAILED;
+	u.answer = async () => true;
+	assert.equal(await s.bash("make"), undefined, "Yes runs it");
+	assert.deepEqual(u.confirms[0], ["Auto mode: run this?", "make\n\nclassifier failed: overloaded"]);
+	u.answer = async () => false;
+	const declined = { block: true, reason: "auto mode: not run: the risk check failed (classifier failed: overloaded) and the user declined to run it. Do not retry it; ask the user how to proceed." };
+	for (let i = 0; i < 4; i++) assert.deepEqual(await s.bash("make"), declined);
+	// Four declined failures did not count: the next three highs block without asking.
+	s.next = async () => HIGH;
+	const asked = u.confirms.length;
+	for (let i = 0; i < 3; i++) assert.deepEqual(await s.bash("rm -rf x"), { block: true, reason: HIGH_TEXT });
+	assert.equal(u.confirms.length, asked);
+	// No UI: blocked with a note that it may run once more, never counted.
+	const n = await harness();
+	n.next = async () => FAILED;
+	const noUI = { block: true, reason: "auto mode: not run: the risk check failed (classifier failed: overloaded), which is not a judgment of this call. You may run it once more; if the check fails again, ask the user to run it themselves." };
+	for (let i = 0; i < 5; i++) assert.deepEqual(await n.bash("make"), noUI);
+	// rate() keeps a failed verdict's flag, and an invalid answer or a throw is one.
+	assert.deepEqual(await rate(async () => FAILED), FAILED);
+	assert.deepEqual(await rate(async () => ({ ...LOW, failed: true })), { risk: "high", reason: "classifier gave no valid verdict", failed: true });
+	assert.deepEqual(await rate(async () => ({ ...LOW, extra: 1 })), { risk: "high", reason: "classifier gave no valid verdict", failed: true });
+	// Plan mode has no dialog: a failed check blocks as any high does.
+	setMode("plan");
+	const p = await harness({ ui: u.ui, m: null });
+	p.next = async () => FAILED;
+	const before = u.confirms.length;
+	assert.deepEqual(await p.bash("make"), { block: true, reason: "plan mode: classifier failed: overloaded; the user switches to auto with Shift+Tab" });
+	assert.equal(u.confirms.length, before);
 });
 
 test("auto: a high the user approved does not count toward the 3 or 20 blocks", async () => {

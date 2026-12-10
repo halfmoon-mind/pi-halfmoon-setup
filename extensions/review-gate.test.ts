@@ -6,11 +6,25 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { test } from "node:test";
 import { seam } from "./checks.ts";
-import reviewGate, { checkDecision, DECISION, decisionSkip, decisionTask, GAPS, gateReviewer, parseVerdict, REVIEW_TOOL_BUDGET, reviewNotes, reviewTask, runLog, skipReason, skipRules, snapshot } from "./review-gate.ts";
+import reviewGate, { agyReview, checkDecision, DECISION, decisionSkip, decisionTask, GAPS, gateReviewer, parseVerdict, REVIEW_TOOL_BUDGET, reviewNotes, reviewTask, runLog, skipReason, skipRules, snapshot } from "./review-gate.ts";
 import { seam as modeSeam } from "./mode.ts";
 
 modeSeam.retryDelaysMs = [0, 0];
 skipRules.maxLines = -1; skipRules.docsOnly = false; // the tests below make one-line changes and expect a review; the skip tests turn these back on
+
+// The package's reviewer runs on agy. Tests never reach the real agy (billed, slow): a stub that fails comes first on PATH,
+// and a test that wants agy puts its own fake before it. The tests that drive the reviewer's pi get an agent dir whose
+// reviewer.md is the package's on a pi model.
+const noAgy = mkdtempSync(join(tmpdir(), "no-agy-"));
+writeFileSync(join(noAgy, "agy"), "#!/bin/sh\necho 'review-gate tests must not run the real agy' >&2\nexit 1\n", { mode: 0o755 });
+process.env.PATH = `${noAgy}:${process.env.PATH}`;
+const piAgentDir = () => {
+	const dir = mkdtempSync(join(tmpdir(), "review-gate-agent-"));
+	mkdirSync(join(dir, "agents"));
+	const reviewer = readFileSync(new URL("../agents/reviewer.md", import.meta.url), "utf8");
+	writeFileSync(join(dir, "agents", "reviewer.md"), reviewer.replace(/^model: .*$/m, "model: openai/gpt-6.2-sol:high"));
+	return dir;
+};
 
 // Waits, up to 30 s, until `ok()` holds.
 const until = async (ok: () => boolean) => {
@@ -19,7 +33,7 @@ const until = async (ok: () => boolean) => {
 };
 
 test("a prompt that changed the repo is reviewed before pi settles; a BLOCK sends the model back, once per change", async () => {
-	process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "review-gate-agent-"));
+	process.env.PI_CODING_AGENT_DIR = piAgentDir();
 	const repo = mkdtempSync(join(tmpdir(), "review-gate-repo-"));
 	const run = (...args: string[]) => execFileSync("git", args, { cwd: repo });
 	run("init", "-q");
@@ -86,7 +100,7 @@ test("a prompt that changed the repo is reviewed before pi settles; a BLOCK send
 	writeFileSync(verdict, "BLOCK: off by one\nCritical: a.txt:1");
 	writeFileSync(progress, "");
 	const pending = settle();
-	assert.deepEqual(widgets.review, ["GPT reviewing the changes…", "now: starting"], "the wait shows while the reviewer runs");
+	assert.deepEqual(widgets.review, ["Reviewing the changes…", "now: starting"], "the wait shows while the reviewer runs");
 	await until(() => widgets.review?.[1] === "Reading the diff · now: read a.txt");
 	rmSync(progress);
 	const blocked = await pending;
@@ -328,7 +342,7 @@ test("a prompt that changed the repo is reviewed before pi settles; a BLOCK send
 
 test("a queued message stops the running review, Esc stops it too, and the next settle reviews those changes; a delivered user message starts a new review budget", async () => {
 	const savedArgv1 = process.argv[1];
-	process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "review-gate-agent-"));
+	process.env.PI_CODING_AGENT_DIR = piAgentDir();
 	const repo = mkdtempSync(join(tmpdir(), "review-gate-repo-"));
 	const run = (...args: string[]) => execFileSync("git", args, { cwd: repo });
 	run("init", "-q");
@@ -629,8 +643,10 @@ test("reviewTask with the gate eval's input: one request, no tool log, the summa
 	const plain = reviewTask(o);
 	assert.match(plain, /Latest user message:\ndo X/);
 	assert.match(plain, /Bash runs in plan mode/);
-	const agy = reviewTask({ ...o, agy: true });
-	assert.match(agy, /This eval is not run by pi and its bash is not mode-gated\. Follow the same inspection and no-side-effect instructions; use only trusted eval fixtures\./);
+	// an agy reviewer cannot run commands: it is told so, and the diff goes just before the final message
+	const agy = reviewTask({ ...o, diff: "<git-diff>D</git-diff>" });
+	assert.match(agy, /Here you cannot run any command, so none of the above applies: trying one ends the review with no verdict\./);
+	assert.match(agy, /\n\n<git-diff>D<\/git-diff>\n\nJudge from the diff first\./);
 	assert.doesNotMatch(agy, /Bash runs in plan mode/);
 	assert.doesNotMatch(plain, /tool-log-|follows the plan|answered-reply-/);
 	assert.ok(plain.endsWith("Done. All tests pass."));
@@ -680,7 +696,7 @@ test("reviewNotes keeps only Warnings and Suggestions that list something", () =
 test("before the review, the harness runs the checks of steps the prompt ticked, then the success criteria, and a failure sends the model back", async () => {
 	const saved = { argv1: process.argv[1], agentDir: process.env.PI_CODING_AGENT_DIR, eval: process.env.PI_EVAL, exec: seam.exec, judge: modeSeam.judge };
 	const restore = (k: string, v: string | undefined) => (v === undefined ? delete process.env[k] : (process.env[k] = v));
-	process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "review-gate-agent-"));
+	process.env.PI_CODING_AGENT_DIR = piAgentDir();
 	delete process.env.PI_EVAL;
 	// The fake authorizer: mode.ts's classifier rates every check low, and records what it was asked.
 	const judged: any[] = [];
@@ -1364,11 +1380,8 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 async function planRound({ mode, judge, reviewerMd, thenAuto }: { mode: "auto" | "plan"; judge: () => Promise<unknown>; reviewerMd?: string; thenAuto?: boolean }) {
 	const KEY = Symbol.for("pi-halfmoon-setup/mode");
 	const saved = { argv1: process.argv[1], agentDir: process.env.PI_CODING_AGENT_DIR, exec: seam.exec, judge: modeSeam.judge, mode: (globalThis as any)[KEY] };
-	process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "review-gate-agent-"));
-	if (reviewerMd) {
-		mkdirSync(join(process.env.PI_CODING_AGENT_DIR, "agents"));
-		writeFileSync(join(process.env.PI_CODING_AGENT_DIR, "agents", "reviewer.md"), reviewerMd);
-	}
+	process.env.PI_CODING_AGENT_DIR = piAgentDir();
+	if (reviewerMd) writeFileSync(join(process.env.PI_CODING_AGENT_DIR, "agents", "reviewer.md"), reviewerMd);
 	const repo = mkdtempSync(join(tmpdir(), "review-gate-plan-mode-"));
 	const git = (...args: string[]) => execFileSync("git", args, { cwd: repo });
 	git("init", "-q");
@@ -1378,7 +1391,7 @@ async function planRound({ mode, judge, reviewerMd, thenAuto }: { mode: "auto" |
 	mkdirSync(join(repo, "docs/plans"), { recursive: true });
 	writeFileSync(join(repo, "docs/plans/p.md"), "- [ ] 1. one - files: a.txt - check: `check-1`\n\n## Success criteria\n- `crit`\n");
 	const dir = mkdtempSync(join(tmpdir(), "fake-pi-"));
-	const args = join(dir, "args.json");
+	const args = join(dir, "args.json"); // absent when the reviewer runs on agy
 	process.argv[1] = join(dir, "pi.mjs");
 	writeFileSync(
 		process.argv[1],
@@ -1400,7 +1413,7 @@ async function planRound({ mode, judge, reviewerMd, thenAuto }: { mode: "auto" |
 		writeFileSync(join(repo, "docs/plans/p.md"), "- [x] 1. one - files: a.txt - check: `check-1`\n\n## Success criteria\n- `crit`\n");
 		writeFileSync(join(repo, "a.txt"), "2\n");
 		const settled = await handlers.agent_before_settle({ entries: [], outcome: "completed", context: { llmMessages: [] } }, ctx);
-		const first = { settled, ran: [...ran], notices: [...notices], argv: JSON.parse(readFileSync(args, "utf8")) as string[] };
+		const first = { settled, ran: [...ran], notices: [...notices], argv: (existsSync(args) ? JSON.parse(readFileSync(args, "utf8")) : []) as string[] };
 		if (!thenAuto) return { ...first, ranNext: [] as string[] };
 		(globalThis as any)[KEY].mode = "auto";
 		ran.length = 0;
@@ -1510,7 +1523,7 @@ test("decisionSkip and decisionTask: the free pre-filter, and the run's thinking
 
 test("a no-change reply that asks the user something gets one decision check, shown without a turn", async () => {
 	const savedArgv1 = process.argv[1];
-	process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "review-gate-agent-"));
+	process.env.PI_CODING_AGENT_DIR = piAgentDir();
 	const repo = mkdtempSync(join(tmpdir(), "review-gate-repo-"));
 	const run = (...args: string[]) => execFileSync("git", args, { cwd: repo });
 	run("init", "-q");
@@ -1680,8 +1693,8 @@ test("checkDecision without openai auth makes no call and says why", async () =>
 	assert.deepEqual(await checkDecision(registry as any, "task", new AbortController().signal), { error: "no openai/gpt-6.1-terra auth" });
 });
 
-test("gateReviewer: the gate's reviewer runs at medium thinking, the model id kept; other agents and the input untouched", () => {
-	const agent = (name: string, model: string | undefined) => ({ name, description: "d", systemPrompt: "p", source: "user" as const, filePath: `/a/${name}.md`, model });
+test("gateReviewer: the gate's reviewer runs at medium thinking, the model id kept; an agy reviewer loses bash; other agents and the input untouched", () => {
+	const agent = (name: string, model: string | undefined) => ({ name, description: "d", systemPrompt: "p", source: "user" as const, filePath: `/a/${name}.md`, model, tools: ["read", "bash"] });
 	const cases: [string | undefined, string | undefined][] = [
 		["openai/gpt-6.2-sol:high", "openai/gpt-6.2-sol:medium"],
 		["openai/gpt-6.2-sol:xhigh", "openai/gpt-6.2-sol:medium"],
@@ -1696,7 +1709,9 @@ test("gateReviewer: the gate's reviewer runs at medium thinking, the model id ke
 		const input = [worker, reviewer];
 		const out = gateReviewer(input);
 		assert.equal(out.find((a) => a.name === "reviewer")!.model, expected, String(model));
+		assert.deepEqual(out.find((a) => a.name === "reviewer")!.tools, model?.startsWith("agy/") ? ["read"] : ["read", "bash"], String(model));
 		assert.equal(out.find((a) => a.name === "worker")!.model, "x/y:high");
+		assert.deepEqual(out.find((a) => a.name === "worker")!.tools, ["read", "bash"]);
 		assert.deepEqual(input, [worker, reviewer]);
 		assert.equal(reviewer.model, model, "the original reviewer is not changed");
 	}
@@ -1711,6 +1726,27 @@ test("the gate runs a user reviewer.md's model at medium thinking, in plan mode"
 	const r = await planRound({ mode: "auto", judge: LOW, reviewerMd: "---\nname: reviewer\ndescription: mine\nmodel: openai/gpt-6.2-sol:high\ntools: read, bash\n---\nReview.\n" });
 	assert.equal(r.argv[r.argv.indexOf("--model") + 1], "openai/gpt-6.2-sol:medium", r.argv.join(" "));
 	assert.ok(r.argv.includes("--plan=true"), r.argv.join(" "));
+});
+
+test("an agy reviewer gets the git status and the diff since the request's base in its task, once, with its model as it is", async () => {
+	const bin = mkdtempSync(join(tmpdir(), "fake-agy-"));
+	const log = join(bin, "argv.json");
+	writeFileSync(join(bin, "agy"), `#!/usr/bin/env node\nrequire("node:fs").writeFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)));\nprocess.stdout.write(JSON.stringify({ status: "SUCCESS", response: "ALLOW: fine" }));\n`, { mode: 0o755 });
+	const path = process.env.PATH;
+	process.env.PATH = `${bin}:${path}`;
+	try {
+		const r = await planRound({ mode: "auto", judge: LOW, reviewerMd: "---\nname: reviewer\ndescription: mine\nmodel: agy/x\ntools: read, bash\n---\nReview.\n" });
+		assert.equal(r.settled, undefined, "ALLOW");
+		const argv = JSON.parse(readFileSync(log, "utf8")) as string[];
+		assert.equal(argv[argv.indexOf("--model") + 1], "x");
+		const prompt = argv[argv.indexOf("-p") + 1]!;
+		assert.match(prompt, /Here you cannot run any command/);
+		assert.match(prompt, /<git-status-\w+>\n M a\.txt\n\?\? docs\/plans\/p\.md\n<\/git-status-\w+>/, "a new file in a new directory is named");
+		assert.match(prompt, /<git-diff-\w+ base="[0-9a-f]{40}">\n[\s\S]*-1\n\+2\n/);
+		assert.equal(prompt.match(/<git-diff-/g)!.length, 1, "runAgy adds no second diff: the gate's reviewer has no bash");
+	} finally {
+		process.env.PATH = path;
+	}
 });
 
 test("skipReason: .md-only, or at most 5 lines added plus removed with new files counted whole; a binary change or an error never skips", () => {

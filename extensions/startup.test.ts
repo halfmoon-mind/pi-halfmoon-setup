@@ -14,8 +14,8 @@ test("each missing tool or login, and an unset hideThinkingBlock, is named with 
 	const registry = (configured: boolean) => ({ modelRegistry: { getProviderAuthStatus: () => ({ configured }) } }) as any;
 
 	const set = { hideThinkingBlock: false };
-	assert.deepEqual((await missing(registry(false), {})).map((m) => m.split(/[,;]/)[0]), ["claude CLI not found", "openai has no credentials", "poppler not found", "pandoc not found", "LibreOffice not found", "thinking blocks show in full"]);
-	for (const name of ["claude", "pdftotext", "pandoc", "soffice"]) writeFileSync(join(bin, name), "");
+	assert.deepEqual((await missing(registry(false), {})).map((m) => m.split(/[,;]/)[0]), ["claude CLI not found", "openai has no credentials", "agy not found", "poppler not found", "pandoc not found", "LibreOffice not found", "thinking blocks show in full"]);
+	for (const name of ["claude", "agy", "pdftotext", "pandoc", "soffice"]) writeFileSync(join(bin, name), "");
 	assert.match((await missing(registry(true), set))[0], /not logged in.*claude auth login/);
 	writeFileSync(join(process.env.CLAUDE_CONFIG_DIR, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "tok" } }));
 	assert.deepEqual(await missing(registry(true), set), []);

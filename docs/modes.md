@@ -6,14 +6,16 @@
 
 ## auto
 
-The default. A call runs unrated when it is plainly harmless; anything else goes to `openai/gpt-6.1-terra`, which rates it `low` or `high`. An overload is retried twice (after 1 s and 2 s), then `openai/gpt-6-luna` is tried once if the request has not timed out or been cancelled. Low runs silently. High is blocked, and the model is told why and not to retry or work around it. Each rating that gets a response is recorded in the session as a `mode-classifier` entry with the model that answered (`openai/gpt-6.1-terra` or `openai/gpt-6-luna`), its usage, the tool and the risk; one that throws records nothing.
+The default. A call runs unrated when it is plainly harmless; anything else goes to `openai/gpt-6.1-terra`, which rates it `low` or `high`. An overload is retried twice (after 1 s and 2 s), then `openai/gpt-6-luna` is tried once if the request has not timed out or been cancelled. An answer with no valid verdict is asked once more. Writing in temp dirs (`/tmp`, `/var/folders`, `$TMPDIR`) and running the project's own tests, builds, linters and check scripts for your task are rated low unless a high rule applies; a deploy, publish or release step still needs your request. Low runs silently. High is blocked, and the model is told why and not to retry or work around it. Each rating that gets a response is recorded in the session as a `mode-classifier` entry with the model that answered (`openai/gpt-6.1-terra` or `openai/gpt-6-luna`), its usage, the tool and the risk; one that throws records nothing.
 
-- **bash** runs unrated only for one listed read command with no `;`, `&`, `|`, `>`, `<`, backtick, `$` or newline: `ls`, `cat`, `head`, `tail`, `wc`, `pwd`, `echo`, `which`, `file`, `stat`, `du`, `df`, `tree`, `rg`, `grep`, or `git` with `status`, `diff`, `log`, `show`, `rev-parse`, `ls-files` or `blame`. Flags that make those write or run code (`rg --pre`, `git --output` or `--ext-diff`, `tree -o`, `file -C`, and similar) an argument that names a credential path, and any glob, brace, `~user` or `..` operand (whose matches or target the gate cannot see, such as a symlink to a credential) send it to the classifier. `find` and `git branch` are always rated. A listed command can still run code through a repository config that was already planted (a git config that `git status` reads, for example); that is accepted.
+- **bash** runs unrated only for listed read commands, alone or joined by `&&`, `||`, `;` or `|`, optionally after `cd` to an absolute or `~/` dir, with no other `&`, `>` or `<`, no backtick, `$` (outside single quotes) or newline; `2>&1`, `2>/dev/null` and `>/dev/null` are allowed. The commands: `ls`, `cat`, `head`, `tail`, `wc`, `pwd`, `echo`, `which`, `file`, `stat`, `du`, `df`, `tree`, `rg`, `grep`, `cut`, `nl`, `tr`, `sort`, `uniq` (options only), `sed -n` printing a line range (`10,20p`, `1,$p`), or `git` with `status`, `diff`, `log`, `show`, `rev-parse`, `ls-files` or `blame`. A credential path is checked from every dir the chain may be in, since a `cd` that fails before `;` leaves the shell where it was. Flags that make those write or run code (`rg --pre`, `git --output` or `--ext-diff`, `tree -o`, `file -C`, `sort -o` or `--compress-program`, and similar) an argument that names a credential path, and any glob, brace, `~user` or `..` operand (whose matches or target the gate cannot see, such as a symlink to a credential) send it to the classifier. `find` and `git branch` are always rated. A listed command can still run code through a repository config that was already planted (a git config that `git status` reads, for example); that is accepted.
 - **powershell** is always rated, since PowerShell runs a parenthesized argument as a command.
 - **write** and **edit** run unrated only for a path inside the project (pi's cwd) with no component starting with `.`, through no symlink, in a project that is not `/`, your home dir, or under a dot dir in your home. Everything else is rated.
 - Other tools are not checked (see Not covered).
 
 **Fallback.** Once this session has blocked 3 highs in a row or 20 in all (a high you approved does not count), a later high asks you `Auto mode: run this?` with the command (or tool and path) and the reason. Only Yes runs it; No or a dismissed dialog blocks it. Only with a UI and only in auto: a pi without a UI never asks.
+
+**A failed check** (an error, a timeout, or no valid verdict after the second ask) is not a judgment of the call: with a UI it asks you `Auto mode: run this?` at once with the error, and without one it is blocked with a note that the model may run it once more. It never counts toward the 3 or 20. In plan it is blocked like any high.
 
 ## plan
 
@@ -32,7 +34,7 @@ For reading and planning. `pi --plan` starts in it.
 
 ## The review gate and plan checks
 
-- The review gate's `reviewer` always runs in plan, whatever its agent file says (a user `reviewer.md` replaces the package's, frontmatter included). Its task tells it not to bypass a denied command and to list what it could not run under `Unverified`.
+- The review gate's `reviewer` always runs in plan, whatever its agent file says (a user `reviewer.md` replaces the package's, frontmatter included). Its task tells it not to bypass a denied command and to list what it could not run under `Unverified`. The package's `reviewer` runs on agy, which runs it with no commands and no writes at all, and gets the diff in its task instead.
 - The checks a handoff plan lists run in the harness, outside the tool gate. In auto each is rated like a bash call at its cwd, with the plan file's text treated as untrusted, and a high, a failure or an abort means it is not run; `sudo`, `git push` and `rm -r` never run. In plan (also after a switch to plan mid-round) none runs, pi says so, and those checks run at the next prompt after you switch to auto.
 
 ## Switching
@@ -48,4 +50,4 @@ For reading and planning. `pi --plan` starts in it.
 - Reads are not checked beyond the direct credential paths above, and other tools are not checked at all: web tools, MCP tools, and the Claude CLI's own WebSearch and WebFetch.
 - Commands you type with `!` or `!!`.
 - pi itself and the extensions it trusts, and the poppler, pandoc and LibreOffice converters `read` runs.
-- The gate eval's `--agy` runs (manual): pi does not gate agy's bash, so its review gets its own text and should use only trusted fixtures.
+- agy agents (`reviewer`, `plan-reviewer`, `writer`, `doc-reviewer`): pi does not rate what they read or write; agy's own per-session rules deny them commands, URLs and MCP tools and allow writes only in the cwd, none for a read-only agent.

@@ -19,7 +19,7 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-  scout["scout<br/>Haiku"] --> planner["planner<br/>Opus"] --> pr["plan-reviewer<br/>GPT-6.2 Sol"] --> worker["worker<br/>Opus"] --> reviewer["reviewer<br/>GPT-6.2 Sol"]
+  scout["scout<br/>Haiku"] --> planner["planner<br/>Opus"] --> pr["plan-reviewer<br/>Gemini 4 Hydrogen"] --> worker["worker<br/>Opus"] --> reviewer["reviewer<br/>Gemini 4 Hydrogen"]
 ```
 
 **Contents:** [Features](#features) · [Quick start](#quick-start) · [Usage](#usage) · [Model selection](#model-selection) · [Troubleshooting](#troubleshooting) · [Development](#development)
@@ -33,7 +33,7 @@ flowchart LR
 | **Per-session routing** | Main session on Opus, quick questions on Sonnet; large, cross-cutting or logic-heavy (`deep`) work on Fable; Opus at high thinking |
 | **Haiku classifier** | Claude Haiku picks the tier through your `claude` login; falls back to Opus |
 | **Role-based subagents** | Explore, plan, implement, and review in isolated contexts |
-| **Workflow commands** | `/implement`, `/scout-and-plan`, `/implement-and-review`, `/deep` |
+| **Workflow commands** | `/implement`, `/scout-and-plan`, `/implement-and-review` |
 | **Plan first** | Anything bigger than a quick fix gets a reviewed plan file, then builds in a new session or a worker subagent depending on how full the session is |
 | **Review gate** | Another model family reviews each prompt's changes before pi stops and sends blocking issues back |
 | **Prompt timing** | Live elapsed time in the footer, a summary line after each prompt, and typical bash durations ([details](#prompt-timing)) |
@@ -80,13 +80,15 @@ pi install ~/projects/pi-halfmoon-setup
 
 </details>
 
-### 2. OpenAI access
+### 2. OpenAI and Antigravity access
 
-The `reviewer`, `plan-reviewer`, and `deep-worker` agents and the review gate use the `openai` provider. A ChatGPT subscription works — `setup.sh` signs in with `pi auth login openai`, or run `/login` in pi. Or use an API key:
+Auto mode's classifier and the review gate's verdict extraction and decision check use the `openai` provider. A ChatGPT subscription works — `setup.sh` signs in with `pi auth login openai`, or run `/login` in pi. Or use an API key:
 
 ```bash
 export OPENAI_API_KEY="<your-api-key>"
 ```
+
+The review gate and the `reviewer`, `plan-reviewer`, `writer` and `doc-reviewer` agents run Gemini through the Antigravity CLI: put `agy` on your PATH and sign in to it.
 
 ### 3. Run
 
@@ -96,7 +98,7 @@ pi --model router/auto
 
 Or pick `router/auto` with `/model` while pi is running.
 
-At startup, pi warns about anything missing (the `claude` CLI or its login, `openai` credentials, poppler, pandoc, LibreOffice), and a line above the editor lists the workflow commands until the first prompt.
+At startup, pi warns about anything missing (the `claude` CLI or its login, `openai` credentials, `agy`, poppler, pandoc, LibreOffice), and a line above the editor lists the workflow commands until the first prompt.
 
 ### Recommended settings
 
@@ -119,7 +121,6 @@ Type a prompt command followed by the task:
 /scout-and-plan Investigate the login flow and plan better session-expiry handling
 /implement Add a theme option to the config file
 /implement-and-review Fix the API response parsing error and review the fix
-/deep Make the token bucket rate limiter hold its limit under concurrent requests
 ```
 
 | Command | Steps | Result |
@@ -127,9 +128,8 @@ Type a prompt command followed by the task:
 | `/scout-and-plan` | scout → planner → plan-reviewer | Exploration and a reviewed plan, no implementation |
 | `/implement` | scout → planner → plan-reviewer → worker | Implementation after exploration, planning, and plan review |
 | `/implement-and-review` | worker → reviewer → worker | Implementation, review, and fixes for Critical issues |
-| `/deep` | deep-worker (→ worker if it escalates) | One logic-heavy goal on GPT-6.2 Sol, handed to the worker when evidence cannot settle a decision |
 
-`/scout-and-plan`, `/implement` and `/implement-and-review` use the `subagent` tool's `chain` mode, passing each step's output to the next with `{previous}`; `/deep` is one `deep-worker` call, then a `worker` call if its output starts with `ESCALATE:`. The tool also supports a single agent (`agent` + `task`) and parallel runs (`tasks`).
+`/scout-and-plan`, `/implement` and `/implement-and-review` use the `subagent` tool's `chain` mode, passing each step's output to the next with `{previous}`. The tool also supports a single agent (`agent` + `task`) and parallel runs (`tasks`).
 
 Collapsed, a subagent run is one line per agent: its current tool call while running, the first line of its answer (or error) once done, and `waiting` for chain steps not started yet. `Ctrl+O` shows each task, its tool calls, and its full output.
 
@@ -155,7 +155,7 @@ See [docs/file-reading.md](docs/file-reading.md) for how pages and slides are pi
 
 ### Modes
 
-Shift+Tab (or `/mode`) switches auto and plan. In auto, `openai/gpt-6.1-terra` rates each bash, powershell, write or edit call that is not plainly harmless before it runs and blocks the high-risk ones; you are asked only after repeated blocks. In plan, write and edit work only on `docs/plans/*.md`, handoff is refused, and bash that may change state is blocked. Both refuse reading the listed credential paths. These are tool policies, not OS isolation.
+Shift+Tab (or `/mode`) switches auto and plan. In auto, `openai/gpt-6.1-terra` rates each bash, powershell, write or edit call that is not plainly harmless before it runs and blocks the high-risk ones; you are asked only after repeated blocks, or at once when the rating itself fails. In plan, write and edit work only on `docs/plans/*.md`, handoff is refused, and bash that may change state is blocked. Both refuse reading the listed credential paths. These are tool policies, not OS isolation.
 
 See [docs/modes.md](docs/modes.md) for the rules, what goes to OpenAI, the Shift+Tab setup, and what it does not cover.
 
@@ -177,17 +177,16 @@ When classification fails, it uses `standard` on Opus. See [docs/routing.md](doc
 |---|---|---|
 | `scout` | `pi-claude-cli/claude-haiku:high` | Reads the code and summarizes relevant files and key context |
 | `planner` | `pi-claude-cli/claude-opus:high` | Writes an implementation plan from the exploration and requirements |
-| `plan-reviewer` | `openai/gpt-6.2-sol:medium` | Fixes blockers in the plan with a different model family before the worker runs it |
-| `worker` | `pi-claude-cli/claude-opus:high` | Implements the assigned task |
-| `deep-worker` | `openai/gpt-6.2-sol:medium` | Delivers one logic-heavy goal that tests can settle, or replies `ESCALATE` (oh-my-openagent's deep-low lane) |
-| `reviewer` | `openai/gpt-6.2-sol:high` | Reviews code quality and security with a different model family; the review gate runs it at `medium` thinking |
+| `plan-reviewer` | `agy/gemini-4-hydrogen-high` | Fixes blockers in the plan with a different model family before the worker runs it |
+| `worker` | `pi-claude-cli/claude-opus:high` | Implements the assigned task, including one logic-heavy goal that tests can settle, proven by something it ran |
+| `reviewer` | `agy/gemini-4-hydrogen-high` | Reviews code quality and security with a different model family; it runs no commands, so it gets `git status`, the diff and the repository's file list in its task (the review gate's diff runs from the prompt's start) |
 | `writer` | `agy/gemini-4-neon-high` | Drafts and edits documents and copy (listings, intros, cover letters) with Gemini through the Antigravity CLI; a draft for the chat comes back in its reply, without a file. When the main model is writing or rewriting a paragraph or more of prose (a new section, a guide, the fixed wording a generator emits), a system prompt rule (from the `subagent` tool) has it ask writer to draft it, naming the file paths and the facts it verified in the code, and never passing user data, personal information or real records, not even through the files writer reads; the main model fixes a sentence or two of fact itself, and tables, numbers, finding lists and other text computed from data are made by code, not by writer |
 | `doc-reviewer` | `agy/gemini-4-neon-high` | Reviews documents for contradictions, inconsistencies and improvements with Gemini; read-only. When the main model checks docs for awkward wording, contradictions between docs or translation mismatches, a system prompt rule has it give doc-reviewer the doc file paths (never files holding user data, personal information or real records), check claims against the code itself, and merge both into one report |
 
 - Claude model names are partial names that pi resolves. Set roles and models in [`agents/`](agents/).
-- If [pi-web-access](https://www.npmjs.com/package/pi-web-access) is installed (`pi install npm:pi-web-access`), `scout`, `planner` and `plan-reviewer` can use its `web_search`, `fetch_content` and `get_search_content` tools; without it the names are ignored. `reviewer`, which the review gate also runs, does not get them: no mode gate checks those tools, so prompt injection in reviewed code could send data anywhere.
-- The `subagent` tool lists agents with their `description`, so the main model can delegate on its own (e.g. a logic-heavy subtask to `deep-worker`). Run `/reload` after adding an agent.
-- An `agy/<id>` model runs that agent with `agy -p` (if `agy` is missing, out of quota or fails, the call fails with a note telling the main model to do the task itself; needs `agy` on PATH and an agy login; ids come from `agy models`, effort is in the id; it uses the agy subscription quota) in accept-edits mode, with per-session settings that allow writes only in its cwd and deny shell commands, URL execution, MCP tools, writes to `.git` and reads of the credential paths (an agent whose `tools` lists tools but not write or edit gets no writes at all; an empty `tools` counts as unset, so it can write). Since commands are denied it cannot search, so the task must name the files. What it reads goes to Google under the agy account. These are agy's own tool rules, not OS isolation. It is refused in plan mode. [Antigravity's terms](https://antigravity.google/terms) §6 allow calling agy as a subagent from another harness, but its FAQ still says wrapping agy in third-party coding agents is not supported on consumer plans.
+- If [pi-web-access](https://www.npmjs.com/package/pi-web-access) is installed (`pi install npm:pi-web-access`), `scout` and `planner` can use its `web_search`, `fetch_content` and `get_search_content` tools; without it the names are ignored. `plan-reviewer` lists them too, but it runs on agy, which denies URL execution. `reviewer`, which the review gate also runs, does not get them: no mode gate checks those tools, so prompt injection in reviewed code could send data anywhere.
+- The `subagent` tool lists agents with their `description`, so the main model can delegate on its own (e.g. an implementation subtask to `worker`). Run `/reload` after adding an agent.
+- An `agy/<id>` model runs that agent with `agy -p` (if `agy` is missing, out of quota or fails, the call fails with a note telling the main model to do the task itself; needs `agy` on PATH and an agy login; ids come from `agy models`, effort is in the id; it uses the agy subscription quota) in accept-edits mode, with per-session settings that allow writes only in its cwd and deny shell commands, URL execution, MCP tools, writes to `.git` and reads of the credential paths (an agent whose `tools` lists tools but not write or edit gets no writes at all; an empty `tools` counts as unset, so it can write). Since commands are denied it cannot search, so the task must name the files; every agy agent is told it has no shell, since trying a command ends its run with no answer. Its only file tool reads a file by its path, so in place of what it cannot run, an agent whose `tools` list `bash` (such as `reviewer`) gets the cwd's `git status` and `git diff HEAD` (the diff cut at 80,000 characters) in its task, and one whose `tools` list `bash`, `grep`, `find` or `ls` (such as `plan-reviewer`) gets the repository's file list (past 40,000 characters, the files nearest the changed ones and the paths the task names). A run stops after 15 minutes. agy saves each run as a conversation under `~/.gemini/antigravity-cli/conversations` (about 0.6 MB a review, with the diff and the code it read); `agy conversations clean --older-than 30d` removes old ones. What it reads goes to Google under the agy account. These are agy's own tool rules, not OS isolation. Commands stay denied because an allowed command can ask agy to run outside its terminal sandbox, and no per-session setting stops that. An agent that may write is refused in plan mode; a read-only one (such as `plan-reviewer`) runs there too. [Antigravity's terms](https://antigravity.google/terms) §6 allow calling agy as a subagent from another harness, but its FAQ still says wrapping agy in third-party coding agents is not supported on consumer plans.
 
 **Agent scope:**
 
@@ -204,7 +203,8 @@ When classification fails, it uses `standard` on Opus. See [docs/routing.md](doc
 | Every new session warns `classifier unavailable` | `claude` is on your PATH and `claude auth login` is done |
 | The `pi-claude-cli` provider fails to load | `claude` is on your PATH and `claude auth login` is done |
 | `is not in the model catalog` | The chosen provider is loaded; check pi's model catalog |
-| Auth errors in `deep-worker`, a review step, or the review gate | The `openai` provider's authentication and your access to the model |
+| Auto mode asks `Auto mode: run this?` about every call, with `classifier failed` | The `openai` provider's authentication and your access to `gpt-6.1-terra` |
+| `reviewer`, `plan-reviewer` or the review gate fails with `Gemini (agy) is unavailable` | `agy` is on your PATH, signed in, and has quota left |
 | A project agent is not picked up | You pass `agentScope: "both"` or `"project"` |
 | `pdfinfo not found` when reading a PDF | `brew install poppler` or `apt-get install poppler-utils` |
 | `pandoc not found` when reading a .docx | `brew install pandoc` or `apt-get install pandoc` |
