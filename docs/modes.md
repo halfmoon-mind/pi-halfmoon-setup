@@ -50,4 +50,4 @@ For reading and planning. `pi --plan` starts in it.
 - Reads are not checked beyond the direct credential paths above, and other tools are not checked at all: web tools, MCP tools, and the Claude CLI's own WebSearch and WebFetch.
 - Commands you type with `!` or `!!`.
 - pi itself and the extensions it trusts, and the poppler, pandoc and LibreOffice converters `read` runs.
-- agy agents (`reviewer`, `plan-reviewer`, `writer`, `doc-reviewer`): pi does not rate what they read or write; agy's own per-session rules deny them commands, URLs and MCP tools and allow writes only in the cwd, none for a read-only agent.
+- agy agents (`reviewer`, `plan-reviewer`, `writer`, `doc-reviewer`): pi does not rate what they read or write; agy's own per-session rules deny them commands, URLs, MCP tools, the credential paths and agy's login, allow reads anywhere else, and allow writes only in the cwd, none for a read-only agent; pi's agy hook also denies `.env` files anywhere.

@@ -8,7 +8,8 @@ import { test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import { discoverAgents } from "./agents.ts";
 import subagent from "./index.ts";
-import { getResultOutput, isFailedResult, repoFiles, runSingleAgent } from "./run.ts";
+import { decide } from "./agy-guard.mjs";
+import { ensureAgyGuard, getResultOutput, isFailedResult, repoFiles, runSingleAgent } from "./run.ts";
 
 // A fresh, empty agent dir, so neither the real ~/.pi/agent/agents nor another test's agents override this package's.
 const freshAgentDir = () => (process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "subagent-test-")));
@@ -17,6 +18,8 @@ const freshAgentDir = () => (process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(
 const noAgy = mkdtempSync(join(tmpdir(), "no-agy-"));
 writeFileSync(join(noAgy, "agy"), "#!/bin/sh\necho 'subagent tests must not run the real agy' >&2\nexit 1\n", { mode: 0o755 });
 process.env.PATH = `${noAgy}${delimiter}${process.env.PATH}`;
+// Nor the real agy config: a home of their own, where a test that wants ~/.gemini makes it.
+process.env.HOME = mkdtempSync(join(tmpdir(), "subagent-home-"));
 
 const agentFile = (dir: string, name: string, model: string) => {
 	mkdirSync(dir, { recursive: true });
@@ -320,7 +323,7 @@ test("an agy/ agent runs `agy -p` with per-session settings; its JSON reply maps
 			`#!/usr/bin/env node
 			const { appendFileSync } = require("node:fs");
 			const argv = process.argv.slice(2);
-			appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv, cwd: process.cwd() }) + "\\n");
+			appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv, cwd: process.cwd(), guard: process.env.PI_AGY_GUARD }) + "\\n");
 			const p = argv[argv.indexOf("-p") + 1];
 			const [code, out] = ${JSON.stringify(replies)}[p.slice(p.lastIndexOf("Task: ") + 6).split("\\n\\n")[0]];
 			process.stdout.write(out);
@@ -336,7 +339,8 @@ test("an agy/ agent runs `agy -p` with per-session settings; its JSON reply maps
 		const flag = (argv: string[], name: string) => argv[argv.indexOf(name) + 1]!;
 		(globalThis as any)[KEY] = { mode: "auto", flagApplied: true };
 
-		// (a) success
+		// (a) success; agy's config exists, so the run installs the guard hook
+		mkdirSync(join(process.env.HOME!, ".gemini"), { recursive: true });
 		const ok = await run("writer", "ok");
 		assert.equal(ok.exitCode, 0);
 		assert.equal(getResultOutput(ok), "done");
@@ -344,6 +348,9 @@ test("an agy/ agent runs `agy -p` with per-session settings; its JSON reply maps
 		assert.deepEqual(ok.usage, { input: 10, output: 8, cacheRead: 2, cacheWrite: 0, cost: 0, contextTokens: 20, turns: 1 });
 		const call = calls().at(-1);
 		assert.equal(call.cwd, real);
+		assert.equal(call.guard, real, "the guard hook acts on this run, in its cwd");
+		const hooks = JSON.parse(readFileSync(join(process.env.HOME!, ".gemini", "config", "hooks.json"), "utf8"));
+		assert.match(hooks["pi-halfmoon-setup"].PreToolUse[0].hooks[0].command, /agy-guard\.mjs'$/);
 		// every agy agent is told it has no shell; one whose tools list neither bash nor search gets no git output or file list
 		assert.match(flag(call.argv, "-p"), /^You are a writer agent[\s\S]*\n\nTask: ok\n\nYou have no shell here[^\n]*$/);
 		assert.equal(flag(call.argv, "--print-timeout"), "15m");
@@ -354,9 +361,11 @@ test("an agy/ agent runs `agy -p` with per-session settings; its JSON reply maps
 		assert.ok(!logFile.startsWith(real) && !logFile.startsWith(cwd), logFile);
 		assert.ok(!existsSync(dirname(logFile)), "the log's temp dir is removed");
 		const settings = JSON.parse(flag(call.argv, "--settings"));
-		assert.deepEqual(settings.permissions.allow, [`write_file(${real})`]);
+		// reads anywhere (a read outside the cwd that no rule allows ends the run), credential paths denied below
+		assert.deepEqual(settings.permissions.allow, ["read_file(*)", `write_file(${real})`]);
 		for (const d of ["command(*)", "execute_url(*)", "mcp(*)", `write_file(${real}/.git)`]) assert.ok(settings.permissions.deny.includes(d), d);
 		assert.ok(settings.permissions.deny.some((d: string) => /^read_file\(.*auth\.json\)$/.test(d)));
+		assert.ok(settings.permissions.deny.includes(`read_file(${join(process.env.HOME!, ".gemini", "oauth_creds.json")})`), "agy's own login");
 		assert.ok(!settings.permissions.deny.includes("write_file(*)"));
 		assert.deepEqual(settings.trustedWorkspaces, [real]);
 
@@ -383,7 +392,7 @@ test("an agy/ agent runs `agy -p` with per-session settings; its JSON reply maps
 		const review = await run("doc-reviewer", "ok");
 		assert.equal(review.exitCode, 0);
 		const ro = JSON.parse(flag(calls().at(-1).argv, "--settings")).permissions;
-		assert.deepEqual(ro.allow, []);
+		assert.deepEqual(ro.allow, ["read_file(*)"]);
 		assert.ok(ro.deny.includes("write_file(*)") && ro.deny.includes("mcp(*)"));
 
 		// an abort during setup (before the log dir exists) rejects without launching agy
@@ -417,14 +426,14 @@ test("an agy/ agent runs `agy -p` with per-session settings; its JSON reply maps
 		(globalThis as any)[KEY] = { mode: "auto", flagApplied: true };
 		assert.equal(calls().length, before + 2);
 		const planned = JSON.parse(flag(calls().at(-1).argv, "--settings")).permissions;
-		assert.deepEqual(planned.allow, []);
+		assert.deepEqual(planned.allow, ["read_file(*)"]);
 		assert.ok(planned.deny.includes("command(*)") && planned.deny.includes("write_file(*)"));
 
 		// an empty tools list counts as unset, so that agent can write (as the README says)
 		writeFileSync(join(process.env.PI_CODING_AGENT_DIR!, "agents", "empty.md"), "---\nname: empty\ndescription: test\ntools: []\nmodel: agy/x\n---\n");
 		assert.equal((await run("empty", "ok")).exitCode, 0);
 		const rw = JSON.parse(flag(calls().at(-1).argv, "--settings")).permissions;
-		assert.deepEqual(rw.allow, [`write_file(${real})`]);
+		assert.deepEqual(rw.allow, ["read_file(*)", `write_file(${real})`]);
 		assert.ok(!rw.deny.includes("write_file(*)"));
 
 		// (g) an agent whose tools list bash gets the git status and diff it cannot run, a long diff clipped
@@ -452,6 +461,65 @@ test("an agy/ agent runs `agy -p` with per-session settings; its JSON reply maps
 		else process.env.PI_CODING_AGENT_DIR = saved.agentDir;
 		if (mode === undefined) delete (globalThis as any)[KEY];
 		else (globalThis as any)[KEY] = mode;
+	}
+});
+
+test("agy-guard denies .env files anywhere and writes outside the cwd; the installed hook runs it only for pi's agy runs", () => {
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "agy-guard-")));
+	const cwd = join(root, "project");
+	mkdirSync(cwd);
+	const call = (name: string, args: Record<string, unknown>) => ({ name, args });
+	// .env and .env.<x> on any path and for any file tool; the committed templates are read
+	for (const p of [join(root, "other", ".env"), join(cwd, ".env"), join(root, "x", ".env.local"), ".env.production"])
+		assert.equal(decide(call("read_file", { Path: p }), cwd)?.decision, "deny", p);
+	assert.equal(decide(call("edit_file", { Path: join(cwd, ".env") }), cwd)?.decision, "deny");
+	for (const p of [join(cwd, ".env.example"), join(cwd, ".envrc"), join(root, "other", "a.txt")]) assert.equal(decide(call("read_file", { Path: p }), cwd), undefined, p);
+	// a write outside the cwd is denied, one inside (relative too) left to agy's rules; a read or an unknown tool outside is left too
+	assert.match(decide(call("write_file", { Path: join(root, "other", "a.txt"), Content: "/etc/passwd" }), cwd)?.reason ?? "", /only inside .*project; .*other\/a\.txt is outside it/);
+	assert.equal(decide(call("rename_file", { Source: join(cwd, "a"), Destination: join(root, "b") }), cwd)?.decision, "deny");
+	assert.equal(decide(call("write_file", { Path: join(cwd, "sub", "new.txt") }), cwd), undefined);
+	assert.equal(decide(call("edit_file", { Path: "sub/a.txt", Target: "/x", Replacement: "/y" }), cwd), undefined);
+	assert.equal(decide(call("write_file", { Path: `${cwd}-sibling/a` }), cwd)?.decision, "deny", "a sibling sharing the cwd's name as a prefix");
+	assert.equal(decide(call("list_dir", { DirectoryPath: root }), cwd), undefined);
+	// a symlinked spelling of a path inside the cwd is inside
+	execFileSync("ln", ["-s", cwd, join(root, "link")]);
+	assert.equal(decide(call("write_file", { Path: join(root, "link", "a.txt") }), cwd), undefined);
+
+	// ensureAgyGuard: nothing without ~/.gemini; installs beside other hooks; leaves a current entry alone; refuses a non-object
+	const saved = process.env.HOME;
+	try {
+		process.env.HOME = join(root, "home");
+		mkdirSync(process.env.HOME);
+		ensureAgyGuard();
+		assert.ok(!existsSync(join(process.env.HOME, ".gemini")));
+		const file = join(process.env.HOME, ".gemini", "config", "hooks.json");
+		mkdirSync(dirname(file), { recursive: true });
+		writeFileSync(file, JSON.stringify({ other: { Stop: [] } }));
+		ensureAgyGuard();
+		const hooks = JSON.parse(readFileSync(file, "utf8"));
+		assert.deepEqual(Object.keys(hooks), ["other", "pi-halfmoon-setup"]);
+		const written = readFileSync(file, "utf8");
+		writeFileSync(file, written.replace("\n", "\n\n")); // same JSON, different text: kept as it is
+		ensureAgyGuard();
+		assert.equal(readFileSync(file, "utf8"), written.replace("\n", "\n\n"));
+		writeFileSync(file, "[]");
+		assert.throws(() => ensureAgyGuard(), /not a JSON object/);
+		assert.equal(readFileSync(file, "utf8"), "[]");
+
+		// The installed command, as agy runs it: silent without PI_AGY_GUARD, the guard's answer with it
+		const command = hooks["pi-halfmoon-setup"].PreToolUse[0].hooks[0].command;
+		const hook = (args: Record<string, unknown>, name: string, guard?: string) => {
+			const env: NodeJS.ProcessEnv = { ...process.env, PI_AGY_GUARD: guard };
+			if (!guard) delete env.PI_AGY_GUARD;
+			return execFileSync("sh", ["-c", command], { input: JSON.stringify({ hookEventName: "PreToolUse", toolCall: { name, args } }), env, encoding: "utf8" });
+		};
+		const env = { Path: join(root, "other", ".env") };
+		assert.equal(hook(env, "read_file"), "");
+		assert.equal(JSON.parse(hook(env, "read_file", cwd)).decision, "deny");
+		assert.equal(JSON.parse(hook({ Path: join(root, "out.txt") }, "write_file", cwd)).decision, "deny");
+		assert.equal(hook({ Path: join(cwd, "in.txt") }, "write_file", cwd), "");
+	} finally {
+		process.env.HOME = saved;
 	}
 });
 

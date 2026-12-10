@@ -50,4 +50,4 @@
 - 읽기는 위의 직접 자격 증명 경로 말고는 검사하지 않으며, 다른 도구는 전혀 검사하지 않습니다: 웹 도구, MCP 도구, Claude CLI 자체의 WebSearch와 WebFetch.
 - `!`나 `!!`로 직접 입력한 명령.
 - pi 자체와 pi가 신뢰하는 확장, `read`가 실행하는 poppler, pandoc, LibreOffice 변환기.
-- agy 에이전트(`reviewer`, `plan-reviewer`, `writer`, `doc-reviewer`): pi는 이들이 읽고 쓰는 것을 평가하지 않습니다. agy 자체의 세션별 규칙이 명령, URL, MCP 도구를 거부하고 쓰기는 cwd 안에서만(읽기 전용 에이전트는 전혀) 허용합니다.
+- agy 에이전트(`reviewer`, `plan-reviewer`, `writer`, `doc-reviewer`): pi는 이들이 읽고 쓰는 것을 평가하지 않습니다. agy 자체의 세션별 규칙이 명령, URL, MCP 도구, 자격 증명 경로, agy 로그인을 거부하고, 읽기는 그 밖 어디서나, 쓰기는 cwd 안에서만(읽기 전용 에이전트는 전혀) 허용합니다. pi의 agy 훅은 어디서든 `.env` 파일도 거부합니다.

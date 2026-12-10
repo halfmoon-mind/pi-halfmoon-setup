@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { AgentToolResult, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Message } from "@earendil-works/pi-ai";
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
@@ -281,6 +282,35 @@ const NO_SHELL = "You have no shell here, whatever the instructions above say: t
 const DIFF_KEEP = 80_000; // characters of diff; the prompt goes on agy's command line
 const FILES_KEEP = 40_000; // characters of file list
 const AGY_TIMEOUT = "15m"; // agy -p waits forever by default; the review gate stops its reviewer sooner
+const AGY_GUARD = fileURLToPath(new URL("./agy-guard.mjs", import.meta.url));
+const AGY_HOOK = "pi-halfmoon-setup"; // this package's key in agy's hooks.json
+
+const shellQuote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+
+/**
+ * Puts this package's PreToolUse hook (agy-guard.mjs) in agy's global hooks file, ~/.gemini/config/hooks.json, or
+ * refreshes it when node or the package moved, keeping every other hook; nothing when agy has no ~/.gemini yet or the
+ * entry is current. agy reads hooks only from there or from the project's .agents/, and the hook starts the guard only
+ * when PI_AGY_GUARD is set, which only runAgy does, so agy run by hand is unaffected. Throws on a hooks file that is not
+ * a JSON object, which is then left as it is.
+ */
+export function ensureAgyGuard(): void {
+	const gemini = path.join(os.homedir(), ".gemini");
+	if (!fs.existsSync(gemini)) return;
+	const file = path.join(gemini, "config", "hooks.json");
+	const hooks = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+	if (!hooks || typeof hooks !== "object" || Array.isArray(hooks)) throw new Error(`${file} is not a JSON object`);
+	// Without PI_AGY_GUARD the hook reads its input and prints nothing, which leaves the call to agy's rules.
+	const command = `[ -n "$PI_AGY_GUARD" ] || { cat >/dev/null; exit 0; }; exec ${shellQuote(process.execPath)} ${shellQuote(AGY_GUARD)}`;
+	const entry = { PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command, timeout: 10 }] }] };
+	if (JSON.stringify(hooks[AGY_HOOK]) === JSON.stringify(entry)) return;
+	hooks[AGY_HOOK] = entry;
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	// Renamed into place, so agy never reads a half-written file.
+	const tmp = `${file}.${process.pid}.tmp`;
+	fs.writeFileSync(tmp, `${JSON.stringify(hooks, null, 2)}\n`);
+	fs.renameSync(tmp, file);
+}
 
 const git = (dir: string, ...args: string[]) => {
 	try {
@@ -346,10 +376,11 @@ export function repoFiles(dir: string, task: string): string {
 }
 
 /**
- * Runs an `agy/<id>` agent with `agy -p` (Gemini through the Antigravity CLI). agy's per-session settings allow writes
- * only in the cwd (none for an agent whose tools list neither write nor edit) and deny commands, URL execution, MCP tools,
- * writes to .git and reads of the credential paths: agy's own tool rules, not OS isolation. Commands stay denied: an allowed
- * command may ask agy to bypass its terminal sandbox, and nothing in --settings stops that. With no commands and no writes,
+ * Runs an `agy/<id>` agent with `agy -p` (Gemini through the Antigravity CLI). agy's per-session settings allow reads
+ * anywhere and writes only in the cwd (none for an agent whose tools list neither write nor edit) and deny commands, URL
+ * execution, MCP tools, writes to .git and reads of the credential paths and agy's own login, and agy-guard.mjs, as an agy
+ * hook, denies .env files and turns a write outside the cwd into an error: agy's own tool rules, not OS isolation.
+ * Commands stay denied: an allowed command may ask agy to bypass its terminal sandbox, and nothing in --settings stops that. With no commands and no writes,
  * a read-only agent runs in plan mode too; one that writes waits for auto. In place of what agy cannot do, an agent whose
  * tools list bash gets the cwd's git status and diff against HEAD in its task, and one whose tools list bash, grep, find
  * or ls gets the repository's file list. A run stops after AGY_TIMEOUT.
@@ -389,9 +420,13 @@ async function runAgy(
 	} catch (e) {
 		return fail(`agy: ${(e as Error).message}`);
 	}
-	const deny = ["command(*)", "execute_url(*)", "mcp(*)", `write_file(${dir}/.git)`, ...credentialPaths().map((p) => `read_file(${p})`)];
+	const login = path.join(os.homedir(), ".gemini", "oauth_creds.json"); // agy's own Google login
+	const deny = ["command(*)", "execute_url(*)", "mcp(*)", `write_file(${dir}/.git)`, ...[...credentialPaths(), login].map((p) => `read_file(${p})`)];
+	// Reads anywhere but the credential paths, as pi's own read tool: headless agy denies a read outside the cwd that no rule
+	// allows and ends the run with no answer, while a denied credential read is an error the model sees and goes on from.
+	const allow = ["read_file(*)", ...(readOnly ? [] : [`write_file(${dir})`])];
 	const settings = {
-		permissions: { allow: readOnly ? [] : [`write_file(${dir})`], deny: readOnly ? [...deny, "write_file(*)"] : deny },
+		permissions: { allow, deny: readOnly ? [...deny, "write_file(*)"] : deny },
 		trustedWorkspaces: [dir],
 	};
 	const searches = agent.tools?.some((t) => ["bash", "grep", "find", "ls"].includes(t));
@@ -404,6 +439,12 @@ async function runAgy(
 	try {
 		// Checked after the last await, so an abort during setup never launches agy; from here to the listener is synchronous.
 		if (signal?.aborted) throw new Error("Subagent was aborted");
+		try {
+			ensureAgyGuard();
+		} catch (e) {
+			// agy's rules still hold; only a .env file stays readable and a write outside the cwd ends the run.
+			result.stderr += `agy guard hook not installed: ${(e as Error).message}\n`;
+		}
 		// The mode read before the await is stale if the user switched to plan meanwhile.
 		if (!readOnly && (globalThis as any)[Symbol.for("pi-halfmoon-setup/mode")]?.mode === "plan") return fail(PLANNED);
 		let stdout = "";
@@ -411,7 +452,7 @@ async function runAgy(
 		emitUpdate();
 		const { code, sig } = await new Promise<{ code: number | null; sig: NodeJS.Signals | null }>((resolve) => {
 			const args = ["-p", prompt, "--model", id, "--mode", "accept-edits", "--settings", JSON.stringify(settings), "--output-format", "json", "--print-timeout", AGY_TIMEOUT, "--log-file", path.join(logDir, "agy.log")];
-			const proc = spawn("agy", args, { cwd: dir, shell: false, stdio: ["ignore", "pipe", "pipe"] });
+			const proc = spawn("agy", args, { cwd: dir, env: { ...process.env, PI_AGY_GUARD: dir }, shell: false, stdio: ["ignore", "pipe", "pipe"] });
 			// Decoded per stream, so a multibyte character split across chunks stays whole.
 			proc.stdout.setEncoding("utf8").on("data", (d) => (stdout += d));
 			proc.stderr.setEncoding("utf8").on("data", (d) => (result.stderr += d));

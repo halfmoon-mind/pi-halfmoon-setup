@@ -18,6 +18,8 @@ skipRules.maxLines = -1; skipRules.docsOnly = false; // the tests below make one
 const noAgy = mkdtempSync(join(tmpdir(), "no-agy-"));
 writeFileSync(join(noAgy, "agy"), "#!/bin/sh\necho 'review-gate tests must not run the real agy' >&2\nexit 1\n", { mode: 0o755 });
 process.env.PATH = `${noAgy}:${process.env.PATH}`;
+// A home with no ~/.gemini, so no test installs the agy guard hook in the real agy config.
+process.env.HOME = mkdtempSync(join(tmpdir(), "review-gate-home-"));
 const piAgentDir = () => {
 	const dir = mkdtempSync(join(tmpdir(), "review-gate-agent-"));
 	mkdirSync(join(dir, "agents"));
