@@ -160,10 +160,18 @@ export const PLAN_FIRST = [
 	"- While building from a plan, tick each step ([x]) in the plan file once its check passes, call handoff between steps, and do not finish until every success criteria command passes; show their output.",
 ].join("\n");
 
+// tab-follow-up asks at a settle whether a new session opens after it. pi loads each extension in its own module
+// instance, so the answer lives on globalThis; set from the handoff call to the next run's start, it does not depend on
+// which extension's agent_settled handler runs first.
+const OPENS_SESSION = Symbol.for("pi-halfmoon-setup/handoff-opens-session");
+/** Whether the run settling now ends by opening a new session for a plan (unless it was aborted). */
+export const handoffOpensSession = (): boolean => (globalThis as any)[OPENS_SESSION] === true;
+
 export default function (pi: ExtensionAPI) {
 	let pending: string | undefined; // the plan to open in a new session once this run settles
 
 	pi.on("before_agent_start", (event, ctx) => {
+		(globalThis as any)[OPENS_SESSION] = false;
 		if (!gated(ctx.mode) || event.messageType !== "user") return;
 		if (event.prompt.startsWith(KICKOFF_START)) {
 			// A kickoff typed or passed in (pi -p under the eval) records its plan, as /handoff does, for the review gate.
@@ -229,6 +237,7 @@ export default function (pi: ExtensionAPI) {
 				const reason = process.env.PI_EVAL === "1" ? undefined : (forcedReason(s) ?? (params.newSession ? "you judged this session messy" : undefined));
 				if (reason) {
 					pending = path;
+					(globalThis as any)[OPENS_SESSION] = true;
 					const text = `A new session opens after this turn and builds ${path} (${reason}). Stop here.`;
 					return { content: [{ type: "text", text }], details: s, terminate: true };
 				}

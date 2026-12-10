@@ -133,14 +133,20 @@ const until = async (done: () => boolean) => {
 	}
 };
 
+// pi's Alt+Up (app.message.dequeue); the tui's keybindings alone do not know app actions.
+const ALT_UP = "\x1b[1;3A";
+
 function setup(fake: object) {
 	const recordPath = join(mkdtempSync(join(tmpdir(), "suggest-test-")), "record.jsonl");
 	process.env.FAKE_SUGGEST_RECORD = recordPath;
 	process.env.FAKE_SUGGEST = JSON.stringify(fake);
 	const handlers: Record<string, any> = {};
-	tabFollowUp({ on: (event: string, handler: any) => (handlers[event] = handler) } as any);
+	const sent: [string, object | undefined][] = [];
+	tabFollowUp({ on: (event: string, handler: any) => (handlers[event] = handler), sendUserMessage: (text: string, options?: object) => sent.push([text, options]) } as any);
 	const state = { idle: true, pending: false, mode: "tui" };
 	let factory: any;
+	const widgets: Record<string, any> = {};
+	const notes: string[] = [];
 	const ctx: any = {
 		hasUI: true,
 		get mode() {
@@ -150,7 +156,13 @@ function setup(fake: object) {
 		hasPendingMessages: () => state.pending,
 		abort: () => {},
 		sessionManager: { getBranch: () => [message("user", "fix the footer"), message("assistant", "Pick A or B?", { stopReason: "stop" })] },
-		ui: { setEditorComponent: (f: any) => (factory = f), setWorkingMessage: () => {}, theme: { fg: (_color: string, text: string) => dim(text) } },
+		ui: {
+			setEditorComponent: (f: any) => (factory = f),
+			setWorkingMessage: () => {},
+			setWidget: (key: string, content: any) => (widgets[key] = content),
+			notify: (text: string) => notes.push(text),
+			theme: { fg: (_color: string, text: string) => dim(text) },
+		},
 	};
 	handlers.session_start({}, ctx);
 	let renders = 0;
@@ -158,10 +170,14 @@ function setup(fake: object) {
 	const plain = (text: string) => text;
 	const theme = { borderColor: plain, selectList: { selectedPrefix: plain, selectedText: plain, description: plain, scrollInfo: plain, noMatch: plain } };
 	// The factory's type wants the app's keybindings manager; at runtime CustomEditor only calls matches().
-	const editor = factory(tui, theme, getKeybindings() as any);
+	const keys = getKeybindings();
+	const editor = factory(tui, theme, { matches: (data: string, action: string) => (action === "app.message.dequeue" ? data === ALT_UP : keys.matches(data, action as any)) } as any);
 	// pi sets these after the factory returns.
 	const submitted: string[] = [];
 	editor.onSubmit = (text: string) => submitted.push(text);
+	const actions = { followUp: 0, dequeue: 0 };
+	editor.onAction("app.message.followUp", () => actions.followUp++);
+	editor.onAction("app.message.dequeue", () => actions.dequeue++);
 	editor.setPaddingX(2);
 	editor.focused = true;
 	const records = () => (existsSync(recordPath) ? readFileSync(recordPath, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : []);
@@ -170,13 +186,106 @@ function setup(fake: object) {
 		state,
 		editor,
 		submitted,
+		sent,
+		actions,
+		notes,
 		records,
 		renders: () => renders,
 		row: (width = 40) => editor.render(width)[1] as string,
 		ghost: (width = 40) => (editor.render(width)[1] as string).includes(dim(SUGGESTION)),
-		settle: (aborted = false) => handlers.agent_settled({ aborted }, ctx),
+		// The held-message widget's lines, or undefined when it is cleared.
+		heldLines: () => widgets["tab-follow-up"]?.(tui, ctx.ui.theme).render(60).map((line: string) => line.replace(/\x1b\[[0-9;]*m/g, "").trim()),
+		// A run starts at before_agent_start, and the session is busy until it settles.
+		start: () => {
+			handlers.before_agent_start({}, ctx);
+			state.idle = false;
+		},
+		hold: (text: string) => {
+			editor.setText(text);
+			editor.handleInput("\t");
+		},
+		settle: (aborted = false) => {
+			state.idle = true;
+			handlers.agent_settled({ aborted }, ctx);
+		},
 	};
 }
+
+test("Tab during a run holds the text, shows it, and sends it as one message only once the run settles", () => {
+	const s = setup({ suggestion: SUGGESTION });
+	s.start();
+	s.hold("first question");
+	s.hold("second");
+	assert.equal(s.editor.getText(), "");
+	assert.equal(s.actions.followUp, 0, "pi's own queue would deliver it as soon as the model stops, before the review");
+	const lines = s.heldLines()!;
+	assert.deepEqual(lines.slice(0, 2), ["Follow-up: first question", "Follow-up: second"]);
+	assert.match(lines[2], /^↳ sent when the run ends/);
+	// The review gate's review and any turn it continues the run for come before the settle: nothing goes in meanwhile.
+	assert.deepEqual(s.sent, []);
+	s.editor.setText("draft");
+	s.settle();
+	assert.deepEqual(s.sent, [["first question\n\nsecond", { expandPromptTemplates: true }]]);
+	assert.equal(s.editor.getText(), "draft");
+	assert.equal(s.heldLines(), undefined);
+	s.start();
+	s.settle();
+	assert.equal(s.sent.length, 1, "sent once");
+});
+
+test("Tab while pi is busy outside a run (a /compact) leaves the message to pi's own follow-up queue", () => {
+	const s = setup({ suggestion: SUGGESTION });
+	s.state.idle = false;
+	s.hold("after compaction");
+	assert.equal(s.actions.followUp, 1);
+	assert.equal(s.heldLines(), undefined);
+});
+
+test("a run stopped with Esc puts held messages back in front of the draft, and sends nothing", () => {
+	const s = setup({ suggestion: SUGGESTION });
+	s.start();
+	s.hold("q1");
+	s.hold("q2");
+	s.editor.setText("draft");
+	s.settle(true);
+	assert.equal(s.editor.getText(), "q1\n\nq2\n\ndraft");
+	assert.deepEqual(s.sent, []);
+	assert.equal(s.heldLines(), undefined);
+});
+
+test("Alt+Up puts held messages back in the editor and leaves pi's own queue to pi", () => {
+	const s = setup({ suggestion: SUGGESTION });
+	s.start();
+	s.hold("q1");
+	s.editor.setText("draft");
+	s.editor.handleInput(ALT_UP);
+	assert.equal(s.editor.getText(), "q1\n\ndraft");
+	assert.equal(s.actions.dequeue, 0, "with pi's queue empty, pi would report nothing to restore");
+	assert.equal(s.heldLines(), undefined);
+	s.hold("q2");
+	s.state.pending = true;
+	s.editor.handleInput(ALT_UP);
+	assert.equal(s.editor.getText(), "q2");
+	assert.equal(s.actions.dequeue, 1, "pi then puts its own queue in front");
+	s.editor.handleInput(ALT_UP);
+	assert.equal(s.actions.dequeue, 2, "with nothing held, Alt+Up is pi's alone");
+	s.state.pending = false;
+	s.settle();
+	assert.deepEqual(s.sent, []);
+});
+
+test("a handoff opening a new session at the settle gets the held message back in the editor instead", (t) => {
+	const opens = Symbol.for("pi-halfmoon-setup/handoff-opens-session");
+	t.after(() => ((globalThis as any)[opens] = false));
+	const s = setup({ suggestion: SUGGESTION });
+	s.start();
+	s.hold("q1");
+	(globalThis as any)[opens] = true; // what handoff.ts sets when its tool asks for a new session
+	s.settle();
+	assert.deepEqual(s.sent, []);
+	assert.equal(s.editor.getText(), "q1");
+	assert.equal(s.notes.length, 1);
+});
 
 test("a settled run's suggestion shows dimmed in the padded empty editor, and Tab or → inserts it without sending", async () => {
 	const s = setup({ suggestion: SUGGESTION });
@@ -241,13 +350,14 @@ test("typing while the call runs keeps its answer, and the ghost shows once the 
 	await until(() => s.ghost());
 });
 
-test("an aborted, RPC, pending or non-empty-editor settle does not ask Claude", async () => {
+test("an aborted, RPC, pending, non-empty-editor or held-message settle does not ask Claude", async () => {
 	// One setup each: a later settle's drop() would kill an earlier spawn before it records.
 	const cases: [string, (s: ReturnType<typeof setup>) => void][] = [
 		["aborted", (s) => s.settle(true)],
 		["rpc", (s) => ((s.state.mode = "rpc"), s.settle())],
 		["pending", (s) => ((s.state.pending = true), s.settle())],
 		["draft", (s) => (s.editor.setText("draft"), s.settle())],
+		["held", (s) => (s.start(), s.hold("next"), s.settle())],
 	];
 	const quiet = cases.map(([name, arrange]) => {
 		const s = setup({ suggestion: SUGGESTION });

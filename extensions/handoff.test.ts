@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { isHandoffKickoff } from "./handoff-kickoff.ts";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import handoff, { activePlan, approvalBody, forcedReason, ignorePlans, kickoff, RESERVED, reviewed, signals, steps } from "./handoff.ts";
+import handoff, { activePlan, approvalBody, forcedReason, handoffOpensSession, ignorePlans, kickoff, RESERVED, reviewed, signals, steps } from "./handoff.ts";
 
 test("signals count compactions, failed tool calls and review BLOCKs; a full or compacted session must hand off", () => {
 	const branch = [
@@ -107,6 +107,7 @@ test("handoff stays in a clean session, and opens a new session with the plan wh
 	const shown = (expanded: boolean, isError = false) => tools.handoff.renderResult(stay, { expanded }, { fg: (_c: string, t: string) => t }, { isError }).render(400).join("\n").trim();
 	assert.match(shown(false), /^Continue in this session[^\n]*left\)\.$/, "collapsed, the user sees only the verdict line");
 	assert.match(shown(true), /worker subagent/, "ctrl+o shows the model's instructions");
+	assert.equal(handoffOpensSession(), false);
 	handlers.agent_settled({ aborted: false });
 	assert.deepEqual(sent, []);
 
@@ -116,6 +117,9 @@ test("handoff stays in a clean session, and opens a new session with the plan wh
 	assert.match(leave.content[0].text, /60% full/);
 	handlers.agent_settled({ aborted: false });
 	assert.deepEqual(sent, ["/handoff docs/plans/x.md"]);
+	assert.equal(handoffOpensSession(), true, "still true after this file's settle handler, for tab-follow-up's");
+	ask("tui", "next request");
+	assert.equal(handoffOpensSession(), false, "until the next run starts");
 	handlers.agent_settled({ aborted: false });
 	assert.equal(sent.length, 1, "one handoff per request");
 	await tools.handoff.execute("1", { plan: "docs/plans/x.md" }, undefined, undefined, ctx);

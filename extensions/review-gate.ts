@@ -439,8 +439,8 @@ export default function (pi: ExtensionAPI) {
 		runStart = Date.now();
 	});
 
-	// Enter during a run queues a steer, which pi delivers before any follow-up (Tab), so review notes join that queue.
-	// Only a steer stops the plan checks or the review; a follow-up waits for them.
+	// Enter during a run queues a steer, which pi delivers before any follow-up (Alt+Enter), so review notes join that queue.
+	// Only a steer stops the plan checks or the review; a follow-up waits for them. Tab's message is not queued in pi: tab-follow-up.ts holds it until the settle.
 	// Option+Up takes both queues back into the editor, which leaves the queue empty and clears this when the settle starts and in the gate's polls.
 	// pi runs this hook before it queues the message, so a follow-up meeting an empty queue means any steer was taken back, even within one poll.
 	let steered = false;
@@ -707,7 +707,7 @@ export default function (pi: ExtensionAPI) {
 			if (!notes) return;
 			// The comments send the model back for a read-only triage; an unchanged repository and plan ticks mean the next settle does not review again.
 			const content = `The reviewer allowed the changes (${v.reason}) with these non-blocking comments. ${TRIAGE}\n\n${notes}`;
-			// A follow-up (Tab) queued at any point during the review, or a steer queued after its last poll: an entry here would end the context, so pi would run a turn on the
+			// A follow-up (Alt+Enter) queued at any point during the review, or a steer queued after its last poll: an entry here would end the context, so pi would run a turn on the
 			// comments alone before it; in that message's queue they go with it (steeringMode and followUpMode "all", as setup.sh sets).
 			if (ctx.hasPendingMessages()) {
 				pi.sendMessage({ customType: "review-notes", content, display: true }, { deliverAs: steered ? "steer" : "followUp" });

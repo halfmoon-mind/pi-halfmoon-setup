@@ -479,7 +479,7 @@ test("a queued message stops the running review, Esc stops it too, and the next 
 		pending = false;
 		rmSync(withNotes);
 
-		// A steer taken back into the editor (Option+Up) and queued again with Tab, before the review or during it, is a follow-up.
+		// A steer taken back into the editor (Option+Up) and queued again with Alt+Enter, before the review or during it, is a follow-up.
 		const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 		const steerInput = (streamingBehavior: string) => handlers.input({ type: "input", text: "next", source: "interactive", streamingBehavior }, ctx);
 		for (const [n, before] of [[9, true], [10, false]] as const) {
@@ -508,7 +508,7 @@ test("a queued message stops the running review, Esc stops it too, and the next 
 			handlers.message_start({ message: { role: "user" } }, ctx);
 		}
 
-		// A follow-up (Tab) queued while the reviewer runs waits for it: the notes join the follow-up, in one model call.
+		// A follow-up (Alt+Enter) queued while the reviewer runs waits for it: the notes join the follow-up, in one model call.
 		sent.length = 0;
 		writeFileSync(join(repo, "a.txt"), "11\n");
 		writeFileSync(slow, "");
@@ -529,7 +529,7 @@ test("a queued message stops the running review, Esc stops it too, and the next 
 		pending = false;
 		handlers.message_start({ message: { role: "user" } }, ctx);
 
-		// Tab, then Enter: the steer stops the review on the next poll.
+		// Alt+Enter, then Enter: the steer stops the review on the next poll.
 		sent.length = 0;
 		const noticed = notices.length;
 		const entriesNow = logged.length;
@@ -551,7 +551,7 @@ test("a queued message stops the running review, Esc stops it too, and the next 
 		rmSync(withNotes);
 		handlers.message_start({ message: { role: "user" } }, ctx);
 
-		// A BLOCK with a follow-up (Tab) waiting: the finding reaches the model first, and the follow-up in the next call.
+		// A BLOCK with a follow-up (Alt+Enter) waiting: the finding reaches the model first, and the follow-up in the next call.
 		writeFileSync(join(repo, "a.txt"), "13\n");
 		writeFileSync(block, "");
 		const blocked = settle();
@@ -568,11 +568,11 @@ test("a queued message stops the running review, Esc stops it too, and the next 
 		rmSync(block);
 		handlers.message_start({ message: { role: "user" } }, ctx);
 
-		// Enter, taken back (Option+Up) and queued again with Tab within one poll: only the follow-up is queued, so the review finishes.
+		// Enter, taken back (Option+Up) and queued again with Alt+Enter within one poll: only the follow-up is queued, so the review finishes.
 		sent.length = 0;
 		writeFileSync(join(repo, "a.txt"), "14\n");
 		writeFileSync(slow, "");
-		const requeuedTab = settle();
+		const requeuedFollowUp = settle();
 		await until(() => reviewCount() === 14);
 		steerInput("steer");
 		pending = true;
@@ -582,7 +582,7 @@ test("a queued message stops the running review, Esc stops it too, and the next 
 		await sleep(700);
 		assert.equal(statuses.review, "reviewing…", "the requeued follow-up does not stop the review");
 		rmSync(slow);
-		assert.equal(await requeuedTab, undefined);
+		assert.equal(await requeuedFollowUp, undefined);
 		assert.equal(notices.at(-1), "review: fine");
 		pending = false;
 	} finally {
@@ -921,13 +921,13 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 		assert.deepEqual(calls, ["r-3", "r-crit"]);
 		assert.equal(reviewCount(), reviewed + 3);
 
-		// Tab while a check runs waits: the command is held through a poll and not aborted, the round runs in full and is reviewed.
+		// A follow-up (Alt+Enter) while a check runs waits: the command is held through a poll and not aborted, the round runs in full and is reviewed.
 		rPlan("x", " ");
 		handlers.before_agent_start({}, ctx); // r.md: steps 1 and 2 ticked
 		rPlan("x", "x");
 		change();
 		calls.length = 0;
-		const beforeTab = planChecks();
+		const beforeFollowUp = planChecks();
 		let held: boolean | undefined;
 		seam.exec = async (command, cwd, options) => {
 			if (held === undefined) {
@@ -941,13 +941,13 @@ test("before the review, the harness runs the checks of steps the prompt ticked,
 		assert.equal(await settle(), undefined);
 		assert.equal(held, false, "a follow-up does not abort the running check");
 		assert.deepEqual(calls, ["r-3", "r-crit"]);
-		assert.equal(planChecks(), beforeTab + 1, "one plan-checks entry");
+		assert.equal(planChecks(), beforeFollowUp + 1, "one plan-checks entry");
 		assert.equal(reviewCount(), reviewed + 4, "the review ran");
 		assert.equal(notices.at(-1), "review: fine");
 		seam.exec = mock;
 		pending = false;
 
-		// A failing check with a follow-up (Tab) waiting: the failure reaches the model first, and the follow-up in the next call.
+		// A failing check with a follow-up (Alt+Enter) waiting: the failure reaches the model first, and the follow-up in the next call.
 		rPlan("x", " ");
 		handlers.before_agent_start({}, ctx); // r.md: steps 1 and 2 ticked
 		rPlan("x", "x");

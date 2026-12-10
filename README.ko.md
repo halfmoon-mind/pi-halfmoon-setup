@@ -230,7 +230,7 @@ extensions/
   checks.ts                 계획 단계 형식: 파싱, 검사, check 명령 실행
   pdf-read.ts               PDF용 read: 페이지 텍스트와 필요한 페이지의 이미지
   office-read.ts            .docx·.xlsx·.pptx용 read: 텍스트와 필요한 곳의 이미지
-  tab-follow-up.ts          에이전트 실행 중 Tab으로 후속 질문 대기열에 추가, 중단된 실행이 남긴 대기 메시지는 입력창으로 되돌림, 실행 후 Haiku가 흐리게 답장을 제안하면 Tab이나 →로 보내지 않고 입력창에 넣음 (마지막 어시스턴트 답변과 최근 사용자 메시지 일부가 `claude`를 거쳐 Haiku로 감)
+  tab-follow-up.ts          에이전트 실행 중 Tab으로 메시지를 보관했다가 pi가 멈출 때(리뷰 게이트의 턴까지 끝난 뒤) 전송, Alt+Up이나 Esc로 입력창에 되돌림, 중단된 실행이 남긴 대기 메시지는 입력창으로 되돌림, 실행 후 Haiku가 흐리게 답장을 제안하면 Tab이나 →로 보내지 않고 입력창에 넣음 (마지막 어시스턴트 답변과 최근 사용자 메시지 일부가 `claude`를 거쳐 Haiku로 감)
   timing.ts                 하단 표시줄의 프롬프트 타이머와 프롬프트마다의 시간 요약 줄
   bash-times.ts             timing.ts가 보여 주는 명령별 평소 bash 소요 시간
   compact-tools.ts          read·grep·find·ls·bash 호출을 한 줄로 접어 보여 줌

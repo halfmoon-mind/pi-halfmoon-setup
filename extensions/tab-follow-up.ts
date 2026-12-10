@@ -1,8 +1,10 @@
 /**
- * While the agent runs, Tab queues the editor text as a follow-up (delivered after the run ends),
- * like pi's Alt+Enter; Enter still steers. An open autocomplete menu, an empty editor, or an idle
- * agent leave Tab as pi's usual autocomplete. The working row names both keys.
- * A message queued while a run was being aborted would stay queued in an idle session, so it goes back to the editor.
+ * While the agent runs, Tab holds the editor text and sends it once the run settles, when the editor would be yours again:
+ * after the review gate's review and any turn it sends the model back for (a BLOCK fix, the triage of review notes).
+ * pi's own follow-up (Alt+Enter) goes in as soon as the model stops, before those; Enter still steers. An open autocomplete
+ * menu, an empty editor, or an idle agent leave Tab as pi's usual autocomplete. The working row names both keys.
+ * Held messages show above the editor; Alt+Up, a run stopped with Esc, or a handoff that opens a new session put them back
+ * in the editor. A message pi queued while a run was being aborted would stay queued in an idle session, so it goes back too.
  *
  * After a run settles, Claude Haiku may suggest the user's reply, shown dimmed in the empty editor; Tab or → inserts it
  * for editing without sending. Typing only hides it, so clearing the editor shows it again; submitting or a new run drops it.
@@ -13,9 +15,9 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { Message } from "@earendil-works/pi-ai";
-import { CustomEditor, type ExtensionAPI, type SessionEntry } from "@earendil-works/pi-coding-agent";
-import { matchesKey, renderFakeCursor, replaceControlCharacters, stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { PLAN_FIRST } from "./handoff.ts";
+import { CustomEditor, type ExtensionAPI, keyText, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { Container, matchesKey, renderFakeCursor, replaceControlCharacters, stripTerminalSequences, TruncatedText, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { handoffOpensSession, PLAN_FIRST } from "./handoff.ts";
 import { isHandoffKickoff } from "./handoff-kickoff.ts";
 
 export const WORKING_MESSAGE = "Working · Enter to steer · Tab to queue follow-up";
@@ -118,9 +120,33 @@ export default function (pi: ExtensionAPI) {
 		if (shown) redraw();
 		shown = false;
 	};
+	// Tab's messages, held until the run settles. A run starts at before_agent_start and ends at agent_settled.
+	let held: string[] = [];
+	let inRun = false;
+	let showHeld = () => {};
+	// Held text goes in front of the draft, as pi's Alt+Up puts its queue.
+	const restoreHeld = () => {
+		if (!held.length || !editor) return;
+		editor.setText([...held, editor.getExpandedText()].filter((text) => text.trim()).join("\n\n"));
+		held = [];
+		showHeld();
+	};
 
 	pi.on("session_start", (_event, ctx) => {
 		if (!ctx.hasUI) return;
+		// One line per message, as pi shows its own queue.
+		showHeld = () =>
+			ctx.ui.setWidget(
+				"tab-follow-up",
+				held.length
+					? (_tui, theme) => {
+							const box = new Container();
+							for (const text of held) box.addChild(new TruncatedText(theme.fg("dim", `Follow-up: ${text}`), 1, 0));
+							box.addChild(new TruncatedText(theme.fg("dim", `↳ sent when the run ends · ${keyText("app.message.dequeue")} to edit`), 1, 0));
+							return box;
+						}
+					: undefined,
+			);
 		class TabFollowUpEditor extends CustomEditor {
 			render(width: number): string[] {
 				const lines = super.render(width);
@@ -135,8 +161,23 @@ export default function (pi: ExtensionAPI) {
 			}
 			handleInput(data: string): void {
 				if (matchesKey(data, "tab") && tabQueuesFollowUp(!ctx.isIdle(), this.isShowingAutocomplete(), this.getText())) {
-					this.actionHandlers.get("app.message.followUp")?.();
+					// Busy outside a run (a /compact), nothing settles, so pi's own follow-up queues it.
+					if (!inRun) {
+						this.actionHandlers.get("app.message.followUp")?.();
+						return;
+					}
+					const text = this.getExpandedText().trim();
+					this.addToHistory(text);
+					this.setText("");
+					held.push(text);
+					showHeld();
 					return;
+				}
+				if (held.length && this.keybindings.matches(data, "app.message.dequeue")) {
+					const queued = ctx.hasPendingMessages();
+					restoreHeld();
+					// pi's handler then puts its own queue in front; with none it would report nothing to restore.
+					if (!queued) return;
 				}
 				// Inserted for editing, not sent; with no ghost drawn, Tab stays pi's autocomplete.
 				if ((matchesKey(data, "tab") || matchesKey(data, "right")) && shown && tabAcceptsSuggestion(!ctx.isIdle(), this.isShowingAutocomplete(), this.getText(), suggestion)) {
@@ -155,7 +196,10 @@ export default function (pi: ExtensionAPI) {
 	});
 	// Submitting fires `input`; a run can also start without it (queued prompts, extensions).
 	pi.on("input", () => drop());
-	pi.on("before_agent_start", () => drop());
+	pi.on("before_agent_start", () => {
+		inRun = true;
+		drop();
+	});
 	pi.on("agent_start", () => drop());
 	pi.on("session_shutdown", () => drop());
 	// A suggestion answers the branch it was made for.
@@ -163,9 +207,25 @@ export default function (pi: ExtensionAPI) {
 	// pi does not continue an aborted run for its queue; in the TUI, ctx.abort() moves the queue into the editor, like pi's Esc.
 	// The run is no longer active at agent_settled, so the abort does not carry into the next run.
 	pi.on("agent_settled", (event, ctx) => {
+		inRun = false;
 		if (event.aborted) {
 			drop();
+			restoreHeld();
 			if (ctx.mode === "tui" && ctx.hasPendingMessages()) ctx.abort();
+			return;
+		}
+		if (held.length) {
+			// The new session keeps the editor's text, so the message waits there rather than going to this one.
+			if (handoffOpensSession()) {
+				restoreHeld();
+				ctx.ui.notify("Your queued message is back in the editor: a new session opens to build the plan", "info");
+				return;
+			}
+			const text = held.join("\n\n");
+			held = [];
+			showHeld();
+			// Sent as if typed now, so a /command or prompt template expands. pi starts it after this settle; no suggestion is asked for.
+			pi.sendUserMessage(text, { expandPromptTemplates: true });
 			return;
 		}
 		// A prompt requested during agent_settled starts after this handler and is not pending yet; input and agent_start drop it.
